@@ -1,8 +1,9 @@
 import { execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import type { Readable } from "node:stream";
 
-import { largeCacheHint } from "./clean.js";
+import { pruneLargeCache } from "./clean.js";
 import { DEFAULT_DEV_PORT, devPortConfig, freeDevPort, readBeforeDevCommand } from "./devPort.js";
 import { chainCoreFeaturesOrExit } from "./features.js";
 import {
@@ -14,6 +15,7 @@ import {
   type NativeOutputState
 } from "./nativeOutput.js";
 import {
+  nativeProjectDir,
   prepareChainApp,
   resolveTauriBin,
   sharedDevTargetDir,
@@ -37,11 +39,15 @@ export async function dev(args: string[]): Promise<void> {
 
   console.log(color(ansi.bold + ansi.cyan, "⛓  chain dev") + "\n");
 
-  const cacheHint = largeCacheHint(
-    process.env.CARGO_TARGET_DIR || sharedDevTargetDir(),
-    "chain clean --all"
-  );
-  if (cacheHint) console.log(color(ansi.gray, `  ${cacheHint}`) + "\n");
+  const sharedCache = sharedDevTargetDir();
+  const cachePruned = process.env.CARGO_TARGET_DIR
+    ? undefined
+    : pruneLargeCache(
+        path.join(nativeProjectDir(cwd), "Cargo.toml"),
+        sharedCache,
+        { ...process.env, CARGO_TARGET_DIR: sharedCache }
+      );
+  if (cachePruned) console.log(color(ansi.gray, `  ${cachePruned}`) + "\n");
 
   let state: NativeOutputState = freshState();
   let verbose = false;

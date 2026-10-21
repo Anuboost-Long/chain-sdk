@@ -32,6 +32,10 @@ This is the scaffold produced by `chain init`:
   committed (it pins crate versions); git ignores the rest. `chain
   dev`/`chain build` point Tauri at it via `TAURI_APP_PATH`, so running
   `tauri dev`/`tauri build` directly won't find it.
+- `chain build` puts only what ships in `released/`: the app and its
+  installers (`.app` + `.dmg` on macOS), replaced on every build. Its
+  build cache is `.cached/`; `"chain": { "cache": false }` in
+  `package.json` deletes that after each build. Both are git-ignored.
 - Tailwind CSS v4, wired through `@tailwindcss/vite` in `vite.config.ts`.
   `src/App.css` defines the `chain-navy`/`chain-lime`/`chain-cream` theme
   tokens (matched to `asset/app-icon.svg`) via a Tailwind `@theme` block —

@@ -35,9 +35,9 @@ Requested by Lazify (request 22,
    only for a loopback host (local testing).
 3. **`chain build`** with `CHAIN_UPDATE_KEY` set to the private key's
    path (and `CHAIN_UPDATE_KEY_PASSWORD` if it has one) also writes the
-   update files to `.chain/native/target/updates/`, beside the app and
-   its disk image (ignored by git; `chain clean` removes them with the
-   rest of the build):
+   update files to `released/updates/`, beside the app and
+   its disk image (ignored by git; later builds keep them, since the feed
+   collects every architecture's build of a version):
    - `<Name>_<version>_<arch>.app.tar.gz` — the update itself
      (`aarch64`, `x86_64` or `universal`);
    - `….app.tar.gz.sig` — its signature (kept for reference; the feed

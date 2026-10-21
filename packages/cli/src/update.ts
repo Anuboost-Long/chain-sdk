@@ -162,8 +162,8 @@ export async function update(): Promise<void> {
     process.exit(1);
   }
 
-  // .chain/native is generated now, never merged: its old baseline goes.
-  for (const obsolete of [".chain/native", "src-tauri"]) {
+  // The generated native project is never merged: its old baseline goes.
+  for (const obsolete of [".chain/native", "native", "released", "src-tauri"]) {
     const dir = path.join(baselineDir, obsolete);
     if (fs.existsSync(dir)) {
       fs.rmSync(dir, { recursive: true, force: true });

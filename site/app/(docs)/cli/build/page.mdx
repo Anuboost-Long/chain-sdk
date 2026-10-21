@@ -27,13 +27,15 @@ $ npm run build
 ● Build finished
 ```
 
-The packaged app and its installer are written to:
+The finished app and its installer are the only things in `released/`:
 
 ```text
-.chain/native/target/release/bundle/
-├── macos/notes-app.app
-└── dmg/notes-app_0.1.0_aarch64.dmg
+released/
+├── notes-app.app
+└── notes-app_0.1.0_aarch64.dmg
 ```
+
+On Windows that's the `.msi` and setup `.exe`; on Linux the `.deb`, `.rpm` and `.AppImage`.
 
 ## Behavior
 
@@ -44,8 +46,12 @@ The packaged app and its installer are written to:
   build.
 - **Failures end with a summary.** If the build fails, it ends with `✘ Build failed` and repeats the error that caused
   it.
-- **Release builds are cached in the app.** If `.chain/native/target` passes 8 GB, the build ends with a one-line
-  reminder to run [chain clean](/cli/clean/).
+- **Each build replaces `released/`.** The previous build's app and installers are removed, so what's there is always
+  the latest build. Only `released/updates/`, the update feed, is kept.
+- **The build cache lives in `.cached/`,** hidden and Git-ignored, so the next build only recompiles what changed. At
+  8 GB, `chain build` clears it after a successful build.
+- **Turn the cache off** with `"chain": { "cache": false }` in `package.json`. `.cached/` is then deleted after every
+  build, and each build compiles everything from scratch, which takes several minutes.
 - **Ctrl+C stops everything,** including the compiler processes it started.
 - **Extra arguments pass through** to `tauri build`, for example a `--target` to build for a specific architecture.
 

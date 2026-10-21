@@ -145,7 +145,8 @@ export function processLine(rawLine: string, state: NativeOutputState, color: Co
   }
   if (/^\s*Error\s/.test(line)) {
     state.errors++;
-    state.lastErrorLine = line.trim();
+    // Tauri's banner only wraps the cause; keep a Cargo/rustc error seen before it.
+    state.lastErrorLine ??= line.trim();
     state.native.status = "error";
     state.native.detail = "failed";
     maybePrintStatus("Native", state.native, color);

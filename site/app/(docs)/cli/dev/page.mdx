@@ -58,7 +58,7 @@ the app's own exit code.
   (`~/Library/Caches/chain/target` on macOS, the standard cache folder on Linux and Windows), so the second app you
   create compiles in seconds and takes a few hundred megabytes instead of another gigabyte. Deleting that folder is
   safe; the next run rebuilds it, and [chain clean](/cli/clean/) does it for you. Set `CARGO_TARGET_DIR` yourself to
-  use a different location. If the cache passes 8 GB, `chain dev` says so in one line when it starts.
+  use a different location. At 8 GB, `chain dev` clears Chain's managed cache before starting.
 - **Dev builds include an automation bridge** for [chain inspect](/cli/inspect/). It's left out of release builds
   entirely.
 - **Extra arguments pass through** to `tauri dev`, for example `chain dev -- --release`.

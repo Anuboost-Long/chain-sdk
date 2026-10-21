@@ -16,17 +16,22 @@ export interface AppPermissions {
   microphone?: string;
   speechRecognition?: string;
   systemAudio?: string;
+  appleEvents?: string;
 }
 
 const PLIST_KEYS: Record<keyof AppPermissions, string> = {
   microphone: "NSMicrophoneUsageDescription",
   speechRecognition: "NSSpeechRecognitionUsageDescription",
-  systemAudio: "NSAudioCaptureUsageDescription"
+  systemAudio: "NSAudioCaptureUsageDescription",
+  appleEvents: "NSAppleEventsUsageDescription"
 };
 
-// Without it, a signed build with the hardened runtime gets silence from
-// the microphone instead of a TCC prompt.
-const AUDIO_INPUT_ENTITLEMENT = "com.apple.security.device.audio-input";
+// Without these, a signed build with the hardened runtime gets silence from
+// the microphone, or a refused Apple Event, instead of a TCC prompt.
+const ENTITLEMENTS: Partial<Record<keyof AppPermissions, string>> = {
+  microphone: "com.apple.security.device.audio-input",
+  appleEvents: "com.apple.security.automation.apple-events"
+};
 
 // Marks the two plist files as ours, so a hand-written Info.plist is
 // never overwritten or deleted.
@@ -110,11 +115,12 @@ export function syncPermissions(cwd: string): AppPermissions {
     path.join(nativeDir, "Info.plist"),
     infoEntries.length > 0 ? plist(infoEntries) : undefined
   );
+  const entitlementEntries = entitlementsFor(permissions).map(
+    (entitlement) => `\t<key>${entitlement}</key>\n\t<true/>\n`
+  );
   syncGeneratedFile(
     path.join(nativeDir, ENTITLEMENTS_FILE),
-    permissions.microphone
-      ? plist([`\t<key>${AUDIO_INPUT_ENTITLEMENT}</key>\n\t<true/>\n`])
-      : undefined
+    entitlementEntries.length > 0 ? plist(entitlementEntries) : undefined
   );
 
   // `tauri dev` embeds Info.plist from generate_context!, a proc macro
@@ -130,11 +136,15 @@ export function syncPermissions(cwd: string): AppPermissions {
   return permissions;
 }
 
+function entitlementsFor(permissions: AppPermissions): string[] {
+  return Object.keys(permissions).flatMap((key) => ENTITLEMENTS[key as keyof AppPermissions] ?? []);
+}
+
 /** Extra `tauri build` args: the entitlements file, when one is needed.
  * Passed as a config override rather than written into tauri.conf.json, so
  * the tracked config stays the same whether or not a permission is declared. */
 export function buildPermissionArgs(permissions: AppPermissions): string[] {
-  if (!permissions.microphone) return [];
+  if (entitlementsFor(permissions).length === 0) return [];
   return ["--config", JSON.stringify({ bundle: { macOS: { entitlements: ENTITLEMENTS_FILE } } })];
 }
 

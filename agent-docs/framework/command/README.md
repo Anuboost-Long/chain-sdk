@@ -55,7 +55,9 @@ possible later (see below). Commit `.chain/baseline/`; git ignores
 
 The Tauri/Rust side of an app isn't at the conventional `src-tauri/` —
 it's at `.chain/native/`, dot-prefixed and nested under the same `.chain/`
-directory `.chain/baseline/` already lives in. The reasoning (and the
+directory `.chain/baseline/` already lives in. It remains fully
+generated and Git-ignored apart from its lockfile; `.chain/baseline/`
+continues to hold the update merge ancestor. The reasoning (and the
 Tauri-CLI mechanism that makes it possible) is worth understanding before
 touching any of this:
 
@@ -82,43 +84,70 @@ touching any of this:
   comes from package.json's `name`, so the shared dev cache stays
   incremental.
 - **Only `Cargo.lock` is the app's.** `ensureGitignore` replaces a
-  blanket `.chain/` rule with `/.chain/native/*` + `!/.chain/native/Cargo.lock`,
+  blanket `.chain/` rule with `/.chain/native/*` + `!/.chain/native/Cargo.lock`
+  (plus `/.cached/` and `/released/`),
   so the lock (pinned crate versions) and `.chain/baseline/` are
   committed and everything generated isn't. Chain never touches the git
   index: an app that already tracked its native files untracks them once
   (`git rm -r --cached .chain/native && git add .chain/native/Cargo.lock`),
   or every regenerated file shows as a diff.
 - `crates/core` holds the real native logic; a scaffolded app's own
-  `.chain/native/src/lib.rs` is a thin generated wrapper (see
-  `templates/lib.rs`) — there's no reason for an app developer to open
-  it, so it's hidden the way `node_modules` is.
+  `.chain/native/src/lib.rs` is a thin generated wrapper (see `templates/lib.rs`).
+  It is visible for easy inspection, but edits there are overwritten.
 - This only works because `@tauri-apps/cli` (v2.0.4+) does **not**
   hardcode the `src-tauri` name: it fast-checks
   `$CWD/src-tauri/tauri.conf.json`, then falls back to a tree walk — and
   it reads a `TAURI_APP_PATH` env var that points it at an arbitrary
   native-project directory instead. `nativeProject.ts`'s `tauriEnv()` sets
-  `TAURI_APP_PATH` to `.chain/native`'s absolute path on every spawn — see
+  `TAURI_APP_PATH` to `.chain/native/`'s absolute path on every spawn — see
   its own comment, and `@tauri-apps/cli`'s `CHANGELOG.md` around v2.0.4
   ("Support custom project directory structure...") if you need to verify
   this against a newer Tauri CLI version later.
-- `.chain/native/` sits two levels under the app root (`.chain/native/`
-  vs. the old one-level `src-tauri/`) — the only content difference this
-  causes is `tauri.conf.json`'s `frontendDist`, which is `"../../dist"`
-  instead of `"../dist"` (`tauriConf` in `native.ts`).
+- `.chain/native/` sits two levels under the app root, so its
+  `tauri.conf.json` uses `"../../dist"` for
+  `frontendDist` (`tauriConf` in `native.ts`).
   `beforeDevCommand`/`beforeBuildCommand` stay plain strings (`"npm run
 dev:web"`) unchanged — `npm run` itself walks up looking for the
   nearest `package.json` regardless of the cwd it's invoked from, so the
-  extra nesting level doesn't matter there.
+  native directory doesn't matter there.
 - Running `tauri dev`/`tauri build` directly (bypassing `chain`) won't
-  find `.chain/native` — `TAURI_APP_PATH` is what makes it discoverable,
+  find `.chain/native/` — `TAURI_APP_PATH` is what makes it discoverable,
   and only `chain dev`/`chain build` set it. This is intentional: it's
   the enforcement mechanism, not just documentation, that keeps the
   native project effectively "chain-owned."
-- **Migrating an existing app** (one still on the old `src-tauri/`
-  layout): `prepareChainApp` renames it to `.chain/native` once, before
-  generating — a plain `fs.renameSync` keeps its `target/` build cache
-  and `Cargo.lock`, and its identifier is pinned from its
-  `tauri.conf.json`.
+- **Migrating an existing app:** `prepareChainApp` renames a native
+  project in `released/`, `native/`, or `src-tauri/` (whichever holds a
+  `Cargo.toml`) to `.chain/native/` once, before generating — a plain
+  `fs.renameSync` keeps its `Cargo.lock`, and its identifier is pinned
+  from its `tauri.conf.json`. Its `target/` then moves to `.cached/`
+  (only if it holds more than the dev inspector's
+  `chain-inspector.json`, and only if `.cached/` doesn't exist yet).
+- **`released/` is only what ships** (`collectReleased` in `build.ts`).
+  After a successful build it's emptied, except `released/updates/` (the
+  feed collects every architecture's build of a version), and gets the
+  `.app`/`.dmg`/`.msi`/`.exe`/`.deb`/`.rpm`/`.AppImage` entries of each
+  Tauri bundle folder under `.cached/[<triple>/]<release|debug>/bundle/`.
+  `.app` copies keep their symlinks (`verbatimSymlinks`). Helper files
+  such as `bundle_dmg.sh` and the updater's `.app.tar.gz` stay in the cache.
+- **The build cache is `.cached/`** (`buildCacheDir`): `chain build`
+  sets `CARGO_TARGET_DIR` to it unless the developer set their own.
+  `"chain": { "cache": false }` in package.json (`keepsBuildCache`; any
+  other non-boolean value is an error) deletes `.cached/` after every
+  build, passed or failed, so each build compiles from scratch. A
+  developer's own `CARGO_TARGET_DIR` is never deleted. `chain dev`'s
+  shared cache (below) ignores this setting.
+- **Build scripts that ran before the move:** Cargo doesn't rerun a
+  build script when its target dir moves, but files the script wrote
+  into its `out/` keep absolute paths into the old location (Tauri's
+  plugin permission lists). A dependent build script that reruns then
+  fails with "failed to read plugin permissions … (os error 2)" (lazify
+  request 24). Each run's `build/<pkg>-<hash>/root-output` records the
+  `out/` it ran with, so every `prepareChainApp` calls
+  `dropRelocatedBuildScriptRuns()` on `.cached/`: in each profile (`.cached/<profile>`
+  and `.cached/<triple>/<profile>`) it deletes runs whose `root-output`
+  isn't their own `out/`, plus their `.fingerprint/<pkg>-<hash>`, and
+  Cargo reruns just those scripts. It checks on every run, so apps
+  already moved recover too. The rest of the cache is left alone.
 
 ### `chain dev` — run the dev server behind condensed, branded output
 
@@ -128,7 +157,7 @@ the trap called out above, this is the same script slot). Instead of
 showing raw `tauri dev` output (cargo's `Compiling` spam, Vite's banner,
 Tauri CLI's own `Info` lines all interleaved), `chain dev` spawns
 `node_modules/.bin/tauri dev` itself (with `TAURI_APP_PATH` pointed at
-`.chain/native`, see above), captures its stdout/stderr, and prints
+`.chain/native/`, see above), captures its stdout/stderr, and prints
 condensed, colored status lines (`Frontend`/`Native`, each with a ● ready
 / ✘ error / → building glyph) as a normal scrolling log — the same
 relationship `expo start` has to Metro's raw bundler output.
@@ -154,7 +183,7 @@ costs ~1.1 GB and a second app adds ~250 MB (and built in 3 s, not 30 s).
 It's a pure cache — deleting it only costs a rebuild. Two apps building at
 once wait on Cargo's lock ("Blocking waiting for file lock") rather than
 corrupting anything. `chain build` deliberately doesn't share it, so
-release bundles still land in the app's own `.chain/native/target/release/bundle`.
+release bundles still land in the app's own `.cached/release/bundle` (copied to `released/`).
 The shared dir is also why the dev inspector's info file is no longer
 located relative to the running binary (see `chain inspect` below).
 
@@ -186,8 +215,10 @@ instead of depending on real terminal emulation:
   prints red, counts as an error and flips `Native` to ✘ even after a
   `Finished` (a bundling failure happens after cargo is done);
   `^\s*Warn\s` prints yellow. Both are single-line banners, so they
-  don't open a diagnostic block. Every error line is kept in
-  `state.lastErrorLine` for `printFailureSummary()`.
+  don't open a diagnostic block. Every `error:` line is kept in
+  `state.lastErrorLine` for `printFailureSummary()`. A Tauri `Error`
+  banner is kept only if nothing came before it, because it only wraps
+  the Cargo error that caused the failure.
 - When `tauri dev` exits non-zero, `printFailureSummary()` prints a red
   `✘ tauri dev failed (exit N).` line and repeats the last error line
   before the usual `── tauri dev exited ──` line.
@@ -363,7 +394,7 @@ build` also signs and publishes the app's update
 private key `chain updates key <file>` made, outside the app;
 `CHAIN_UPDATE_KEY_PASSWORD` if it has one), turns on Tauri's updater
 archive, and writes `<Name>_<version>_<arch>.app.tar.gz`, its `.sig` and
-`latest.json` to `.chain/native/target/updates/` — builds of one version
+`latest.json` to `released/updates/` — builds of one version
 for different `--target`s add up in one feed. `--notes <file>` puts
 release notes in the feed. Independently, `CHAIN_SIGNING_IDENTITY` signs
 the app with a keychain code-signing identity instead of ad-hoc, which
@@ -401,7 +432,8 @@ An app declares OS permissions in its own `package.json`, never in
   "permissions": {
     "microphone": "Why the app records audio.",
     "speechRecognition": "Why the app transcribes audio.",
-    "systemAudio": "Why the app records what the computer plays."
+    "systemAudio": "Why the app records what the computer plays.",
+    "appleEvents": "Why the app scripts other apps, such as Finder."
   }
 }
 ```
@@ -409,14 +441,19 @@ An app declares OS permissions in its own `package.json`, never in
 Each value is the sentence the OS prompt shows. On every run, `chain dev`
 and `chain build` (`src/permissions.ts`) write `.chain/native/Info.plist`
 with the matching `NS…UsageDescription` keys (Tauri embeds it in the dev
-binary and merges it into the bundle) and, for `microphone`,
-`.chain/native/Entitlements.plist` with
-`com.apple.security.device.audio-input`, which `chain build` passes to
+binary and merges it into the bundle) and, for `microphone` and
+`appleEvents`, `.chain/native/Entitlements.plist` with
+`com.apple.security.device.audio-input` /
+`com.apple.security.automation.apple-events`, which `chain build` passes to
 `tauri build` as a `--config` override. Both files are marked GENERATED
 and removed when nothing is declared; a hand-written `Info.plist` is left
 alone with a warning. An unknown key fails the run. Changing a
 declaration needs no `chain update`. `systemAudio` becomes
-`NSAudioCaptureUsageDescription` and needs no entitlement. See
+`NSAudioCaptureUsageDescription` and needs no entitlement. `appleEvents`
+becomes `NSAppleEventsUsageDescription` — macOS only shows the one-time
+Automation prompt (e.g. for `osascript` driving Finder through
+`process-runner`) when it is declared; without it the event can be
+silently refused. See
 `agent-docs/capabilities/microphone/`, `speech/` and `audio-recorder/`.
 
 ### Read-only folders — `package.json` "chain.readOnlyFolders"
@@ -481,11 +518,11 @@ whatever the developer built since `init`. `chain update` instead does a
 proper three-way merge, the same mechanism git itself uses for merge
 conflicts.
 
-**The merge covers the app's side only.** `.chain/native` isn't merged:
+**The merge covers the app's side only.** `.chain/native/` isn't merged:
 `update` deletes any old `.chain/baseline/.chain/native` (or
 `.chain/baseline/src-tauri`) snapshot, merges the app-side files below,
 then calls `prepareChainApp`, which regenerates the native project (see
-"The hidden native project"). It works with no `.chain/native` and no
+"The hidden native project"). It works with no `.chain/native/` and no
 `.chain/baseline` at all — any package.json with a `"chain"` block or
 `@chain/cli` counts as a Chain app (`isChainApp`).
 
@@ -843,20 +880,22 @@ build caches only grow. Driven by mneme's request 15 (its `.chain/`
 reached 6.2 GB, 1.7 GB of it stale duplicate hashes).
 
 - **`chain clean`** (inside an app) runs `cargo clean` on
-  `.chain/native/Cargo.toml` twice: once without `CARGO_TARGET_DIR`
-  (removes the app's own `.chain/native/target` — release builds from
-  `chain build`), and once as `cargo clean -p <package>` against the
+  `.chain/native/Cargo.toml` twice: once with `CARGO_TARGET_DIR` set to
+  `.cached` (the app's release build cache from `chain build`; the built
+  app in `released/` stays), and once as `cargo clean -p <package>` against the
   shared dev cache (see "Shared build cache"), which drops only this
   app's own crate and keeps the compiled dependencies other Chain apps
   reuse. The package name comes from the manifest's first `name =`.
 - **`chain clean --all`** deletes the whole shared dev cache
   (`fs.rmSync`) — every Chain app's next `chain dev` recompiles its
   dependencies once. Runs from anywhere.
-- **Size hint:** `chain dev` (for the shared cache, at startup) and
-  `chain build` (for the app's own target, after a successful build)
-  print one gray line when the cache is over 8 GB, naming the command to
-  run. Nothing is ever deleted unless the developer runs `chain clean`
-  (request 15 asked for exactly that).
+- **Automatic limit:** at 8 GB, `chain dev` clears the shared dev cache
+  before starting, and `chain build` clears the app's own release cache
+  after a successful build. Both use `cargo clean`, so they wait for an
+  in-progress Cargo build rather than deleting its files. The next native
+  build recompiles; this trades a rare slower start for a bounded cache.
+  A developer-set `CARGO_TARGET_DIR` is never cleaned automatically.
+  `chain clean` remains available when you want to reclaim space sooner.
 - `cargo` is run from rustup's own location (`$CARGO_HOME/bin` or
   `~/.cargo/bin`) when present, falling back to `PATH` for non-rustup
   installs.
@@ -929,10 +968,10 @@ build`): the engine against real SQLite. Add a case here for any new
   kind of schema change before supporting it.
 - `packages/cli/src/nativeProject.ts` — shared by `dev.ts`/`build.ts`/
   `inspect.ts`/`database.ts`: `resolveTauriBin()`, `nativeProjectDir()`
-  (`.chain/native`), `checkChainApp()` (the "doesn't look like a Chain
+  (`.chain/native/`), `checkChainApp()` (the "doesn't look like a Chain
   app" / "still on src-tauri, run `chain update`" errors), `tauriEnv()`
   (sets `TAURI_APP_PATH` — this is _the_ mechanism that makes
-  `.chain/native` discoverable to Tauri's CLI, see the section above),
+  `.chain/native/` discoverable to Tauri's CLI, see the section above),
   `inspectorInfoPath()` (where `chain inspect` finds the running bridge's
   port+token), `sharedDevTargetDir()` (`chain dev`'s cross-app Cargo
   build cache), `resolveDbPath()` (where `chain database` finds `app.db` —
@@ -1000,7 +1039,7 @@ build`): the engine against real SQLite. Add a case here for any new
   versioned `@chain/cli` devDependency that makes them resolvable locally
   (see "Publishing" above). `patchCargoToml`'s `chain-core` git dependency
   and `patchTauriConf()`'s `frontendDist` are both specific to
-  `.chain/native`, not `src-tauri` — see the depth note above before
+  `.chain/native/`, not `src-tauri` — see the layout note above before
   changing either. `patchTauriConf()` also sets `app.security.assetProtocol` (`enable:
 true`, `scope: ["$APPDATA/files/*"]`) and `patchCargoToml()` adds the
   `"protocol-asset"` Cargo feature to the `tauri` dependency — both
@@ -1025,9 +1064,11 @@ true`, `scope: ["$APPDATA/files/*"]`) and `patchCargoToml()` adds the
 - `packages/cli/src/init.ts` — runs `create-tauri-app` (which still
   writes `src-tauri/`), immediately renames that to `.chain/native/`,
   then calls `writeTrackedFiles()`, snapshots `.chain/baseline/`, `npm
-install`, `git init`.
+install`, `git init` — skipped, with a `skip` line, when the new folder
+  is already inside a work tree (`enclosingRepo()`: `git rev-parse
+  --show-toplevel`), so scaffolding into a monorepo never nests a repo.
 - `packages/cli/src/update.ts` — the one-time `src-tauri` →
-  `.chain/native` migration (see above), then the three-way merge:
+  `.chain/native/` migration (see above), then the three-way merge:
   `mergeFile()` (wraps `git merge-file`), `syncTextFile()` (per-file
   merge decision tree), `syncIconDir()` (binary hash-compare), and the
   no-baseline bootstrap path.

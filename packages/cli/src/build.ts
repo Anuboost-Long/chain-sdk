@@ -2,12 +2,15 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { largeCacheHint } from "./clean.js";
+import { pruneLargeCache } from "./clean.js";
 import { chainCoreFeaturesOrExit } from "./features.js";
 import { ansi, freshState, makeColor, printFailureSummary, processLine } from "./nativeOutput.js";
 import {
+  buildCacheDir,
+  keepsBuildCacheOrExit,
   prepareChainApp,
   nativeProjectDir,
+  releasedDir,
   resolveTauriBin,
   taskkillPath,
   tauriEnv
@@ -18,9 +21,36 @@ import {
   signingEnvOrExit,
   signingIdentityConfig,
   takeNotesOrExit,
+  updateArch,
   updaterBuildConfig,
   writeUpdateFiles
 } from "./updates.js";
+
+const SHIPPED_EXTENSIONS = new Set([".app", ".dmg", ".msi", ".exe", ".deb", ".rpm", ".AppImage"]);
+
+/** Replaces released/'s contents with this build's app and installers, out
+ * of Tauri's bundle folders in Cargo's `target`. Keeps released/updates,
+ * whose feed collects each architecture's build of a version. Returns
+ * what was copied. */
+export function collectReleased(cwd: string, target: string, args: string[]): string[] {
+  const { triple } = updateArch(args);
+  const profile = args.includes("--debug") ? "debug" : "release";
+  const bundle = path.join(target, ...(triple ? [triple] : []), profile, "bundle");
+  const released = releasedDir(cwd);
+  fs.mkdirSync(released, { recursive: true });
+  for (const entry of fs.readdirSync(released)) {
+    if (entry !== "updates") fs.rmSync(path.join(released, entry), { recursive: true, force: true });
+  }
+  const kinds = fs.existsSync(bundle) ? fs.readdirSync(bundle).map((kind) => path.join(bundle, kind)) : [];
+  const shipped = kinds
+    .filter((kind) => fs.statSync(kind).isDirectory())
+    .flatMap((kind) => fs.readdirSync(kind).map((entry) => path.join(kind, entry)))
+    .filter((file) => SHIPPED_EXTENSIONS.has(path.extname(file)));
+  for (const file of shipped) {
+    fs.cpSync(file, path.join(released, path.basename(file)), { recursive: true, verbatimSymlinks: true });
+  }
+  return shipped.map((file) => path.basename(file));
+}
 
 export async function build(args: string[]): Promise<void> {
   const cwd = process.cwd();
@@ -42,10 +72,14 @@ export async function build(args: string[]): Promise<void> {
   const permissionArgs = buildPermissionArgs(syncPermissionsOrExit(cwd));
   const features = chainCoreFeaturesOrExit(cwd);
   const featureArgs = features.length > 0 ? ["--features", features.join(",")] : [];
+  const keepCache = keepsBuildCacheOrExit(cwd);
+  // A developer's own CARGO_TARGET_DIR wins, and Chain never deletes it.
+  const ownCache = !process.env.CARGO_TARGET_DIR;
+  const target = process.env.CARGO_TARGET_DIR || buildCacheDir(cwd);
   const state = freshState();
   const child = spawn(tauriBin, ["build", ...permissionArgs, ...updaterArgs, ...featureArgs, ...args], {
     cwd,
-    env: { ...tauriEnv(cwd), ...signingEnv },
+    env: { CARGO_TARGET_DIR: target, ...tauriEnv(cwd), ...signingEnv },
     stdio: ["ignore", "pipe", "pipe"],
     // Leader of its own process group, so an aborted build (Ctrl+C) can
     // kill the whole cargo/rustc tree, not just this one pid — same
@@ -85,7 +119,7 @@ export async function build(args: string[]): Promise<void> {
   const code: number = await new Promise((resolve) => child.on("exit", (c) => resolve(c ?? 1)));
   if (code === 0 && updates) {
     try {
-      const written = writeUpdateFiles(cwd, updates, args, notes);
+      const written = writeUpdateFiles(cwd, target, updates, args, notes);
       console.log(`\n${color(ansi.bold, "Update files")} (upload side by side, at the feed's address):`);
       for (const file of written) console.log(`  ${file}`);
     } catch (error) {
@@ -94,11 +128,19 @@ export async function build(args: string[]): Promise<void> {
     }
   }
   if (code === 0) {
+    const shipped = collectReleased(cwd, target, args);
     console.log(`\n${color(ansi.green, "● Build finished")}`);
-    const cacheHint = largeCacheHint(path.join(nativeProjectDir(cwd), "target"), "chain clean");
-    if (cacheHint) console.log(color(ansi.gray, cacheHint));
+    for (const file of shipped) console.log(`  released/${file}`);
   } else {
     printFailureSummary("Build", code, state, color);
+  }
+  if (ownCache && !keepCache) {
+    fs.rmSync(target, { recursive: true, force: true });
+    console.log(color(ansi.gray, 'Build cache removed (package.json "chain.cache" is false).'));
+  } else if (ownCache && code === 0) {
+    const manifest = path.join(nativeProjectDir(cwd), "Cargo.toml");
+    const cachePruned = pruneLargeCache(manifest, target, { ...tauriEnv(cwd), CARGO_TARGET_DIR: target });
+    if (cachePruned) console.log(color(ansi.gray, cachePruned));
   }
   process.exit(code);
 }

@@ -5,11 +5,39 @@ import path from "node:path";
 import { ensureGitignore, generateNativeProject, readAppIdentity } from "./native.js";
 import { readOnlyFoldersOrExit } from "./readOnlyFolders.js";
 
-/** Where the Tauri native project lives, hidden from day-to-day view (see
- * agent-docs/framework/command/README.md's `.chain/native` section) — a sibling of
- * `.chain/baseline`, not a subfolder of it. */
+/** Where the generated Tauri native project lives, out of day-to-day view
+ * (see agent-docs/framework/command/README.md's `.chain/native` section). */
 export function nativeProjectDir(cwd: string): string {
   return path.join(cwd, ".chain/native");
+}
+
+/** Where `chain build` puts what the developer ships: the app and its installers. */
+export function releasedDir(cwd: string): string {
+  return path.join(cwd, "released");
+}
+
+/** `chain build`'s Cargo target dir, unless package.json says `"chain": { "cache": false }`. */
+export function buildCacheDir(cwd: string): string {
+  return path.join(cwd, ".cached");
+}
+
+/** Whether `chain build` keeps its cache between builds: package.json
+ * `"chain.cache"`, default true. Without it every build compiles from scratch. */
+export function keepsBuildCache(cwd: string): boolean {
+  const cache = JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8")).chain?.cache;
+  if (cache !== undefined && typeof cache !== "boolean") {
+    throw new Error('package.json "chain.cache" must be true or false.');
+  }
+  return cache ?? true;
+}
+
+export function keepsBuildCacheOrExit(cwd: string): boolean {
+  try {
+    return keepsBuildCache(cwd);
+  } catch (error) {
+    console.error(`Error: ${(error as Error).message}`);
+    process.exit(1);
+  }
 }
 
 /** taskkill by absolute path, so a `taskkill` earlier on PATH can't stand in for it. */
@@ -40,6 +68,7 @@ export function isChainApp(cwd: string): boolean {
     pkg.devDependencies?.["@chain/cli"] !== undefined ||
     pkg.dependencies?.["@chain/cli"] !== undefined ||
     fs.existsSync(nativeProjectDir(cwd)) ||
+    fs.existsSync(path.join(cwd, "released/Cargo.toml")) ||
     fs.existsSync(path.join(cwd, "src-tauri"))
   );
 }
@@ -55,22 +84,58 @@ export function checkChainApp(cwd: string): void {
 }
 
 /** checkChainApp, then brings `.chain/native` up to date from chain-sdk's
- * templates and package.json — recreating it if it's gone. An app from
- * before `.chain/native` keeps its src-tauri's build cache and Cargo.lock. */
+ * templates and package.json — recreating it if it's gone. Older layouts
+ * keep their Cargo.lock when moved here, and their build cache moves to
+ * `.cached`. */
 export function prepareChainApp(cwd: string): void {
   checkChainApp(cwd);
-  const legacy = path.join(cwd, "src-tauri");
-  if (fs.existsSync(legacy) && !fs.existsSync(nativeProjectDir(cwd))) {
-    fs.mkdirSync(path.dirname(nativeProjectDir(cwd)), { recursive: true });
-    fs.renameSync(legacy, nativeProjectDir(cwd));
-    console.log("  move     src-tauri -> .chain/native");
+  const native = nativeProjectDir(cwd);
+  const legacy = ["released", "native", "src-tauri"]
+    .map((dir) => path.join(cwd, dir))
+    .find((dir) => fs.existsSync(path.join(dir, "Cargo.toml")));
+  if (legacy && !fs.existsSync(native)) {
+    fs.mkdirSync(path.dirname(native), { recursive: true });
+    fs.renameSync(legacy, native);
+    console.log(`  move     ${path.relative(cwd, legacy)} -> .chain/native`);
   }
+  const oldCache = path.join(native, "target");
+  const cache = buildCacheDir(cwd);
+  const hasBuilds = fs.existsSync(oldCache) && fs.readdirSync(oldCache).some((entry) => entry !== "chain-inspector.json");
+  if (hasBuilds && !fs.existsSync(cache)) {
+    fs.renameSync(oldCache, cache);
+    console.log("  move     .chain/native/target -> .cached");
+  }
+  const dropped = dropRelocatedBuildScriptRuns(cache);
+  if (dropped > 0) console.log(`  clean    ${dropped} build script results left from before the build cache moved`);
   const written = generateNativeProject(cwd);
   if (written.length > 0) {
     const shown = written.length > 4 ? `${written.slice(0, 4).join(", ")}, +${written.length - 4} more` : written.join(", ");
     console.log(`  generate .chain/native: ${shown}`);
   }
   if (ensureGitignore(cwd)) console.log("  update   .gitignore (Chain's rules for .chain/)");
+}
+
+/** Cargo's fingerprints ignore where the target dir is, so after it moves a
+ * build script isn't rerun — yet files it wrote into its out/ (Tauri's
+ * permission lists) still hold absolute paths into the old location. Each
+ * run's `root-output` records the out/ it ran with; deleting a mismatched
+ * run and its fingerprint makes Cargo rerun just that script. Returns how
+ * many were deleted. */
+export function dropRelocatedBuildScriptRuns(targetDir: string): number {
+  const subdirs = (dir: string) =>
+    fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(dir, e.name)) : [];
+  const profiles = subdirs(targetDir).flatMap((dir) => [dir, ...subdirs(dir)]);
+  let dropped = 0;
+  for (const profile of profiles) {
+    for (const run of subdirs(path.join(profile, "build"))) {
+      const rootOutput = path.join(run, "root-output");
+      if (!fs.existsSync(rootOutput) || fs.readFileSync(rootOutput, "utf8") === path.join(run, "out")) continue;
+      fs.rmSync(run, { recursive: true, force: true });
+      fs.rmSync(path.join(profile, ".fingerprint", path.basename(run)), { recursive: true, force: true });
+      dropped++;
+    }
+  }
+  return dropped;
 }
 
 /** Env for spawning `tauri dev`/`tauri build`: TAURI_APP_PATH points the
@@ -91,8 +156,8 @@ export function tauriEnv(cwd: string): NodeJS.ProcessEnv {
  * machine — the ~1 GB of compiled Tauri dependencies is identical across
  * apps, so each extra app only adds its own crate instead of another full
  * copy (same idea as Electron's shared Chromium download cache). A plain
- * build cache: deleting it only costs a rebuild. `chain build` keeps its
- * own target/ so release bundles land inside the app. */
+ * build cache: deleting it only costs a rebuild. `chain build` uses the
+ * app's own `.cached` instead (buildCacheDir). */
 export function sharedDevTargetDir(): string {
   if (process.platform === "darwin") {
     return path.join(os.homedir(), "Library", "Caches", "chain", "target");

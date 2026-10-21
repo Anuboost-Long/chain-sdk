@@ -47,6 +47,16 @@ function writeTrackedFiles(ctx: ScaffoldContext): void {
   }
 }
 
+/** The top of the git work tree `dir` is already inside (a monorepo, an
+ * existing app's repo), or undefined — `git init` there would nest a repo. */
+export function enclosingRepo(dir: string): string | undefined {
+  try {
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
 export async function init(projectName: string): Promise<void> {
   const target = path.resolve(process.cwd(), projectName);
   const name = path.basename(target);
@@ -94,7 +104,10 @@ export async function init(projectName: string): Promise<void> {
   console.log("\nInstalling dependencies (npm install)...");
   execFileSync("npm", ["install"], { cwd: target, stdio: "inherit" });
 
-  if (!fs.existsSync(path.join(target, ".git"))) {
+  const repo = enclosingRepo(target);
+  if (repo) {
+    console.log(`\n  skip  git init (already inside the repository at ${repo})`);
+  } else {
     execFileSync("git", ["init"], { cwd: target, stdio: "ignore" });
     console.log("\n  add   .git (git init)");
   }

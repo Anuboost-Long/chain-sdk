@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { readAppIdentity } from "./native.js";
-import { nativeProjectDir, resolveTauriBin } from "./nativeProject.js";
+import { releasedDir, resolveTauriBin } from "./nativeProject.js";
 
 export interface UpdatesConfig {
   feed: string;
@@ -109,17 +109,23 @@ export function mergeFeed(
   return { version: build.version, ...(notes ? { notes } : {}), pub_date: build.date, platforms };
 }
 
-/** Copies the signed archive into target/updates/ under a versioned name and writes the feed. */
-export function writeUpdateFiles(cwd: string, config: UpdatesConfig, args: string[], notes: string | undefined): string[] {
+/** Copies the signed archive from Cargo's `target` into released/updates/
+ * under a versioned name and writes the feed. */
+export function writeUpdateFiles(
+  cwd: string,
+  target: string,
+  config: UpdatesConfig,
+  args: string[],
+  notes: string | undefined
+): string[] {
   const { name, version } = readAppIdentity(cwd);
   const { triple, arch } = updateArch(args);
-  const target = path.join(nativeProjectDir(cwd), "target");
   const bundleDir = path.join(target, ...(triple ? [triple] : []), "release", "bundle", "macos");
   const archive = path.join(bundleDir, `${name}.app.tar.gz`);
   if (!fs.existsSync(archive) || !fs.existsSync(`${archive}.sig`)) {
     throw new Error(`the signed update archive isn't at ${archive}(.sig)`);
   }
-  const outDir = path.join(target, "updates");
+  const outDir = path.join(releasedDir(cwd), "updates");
   fs.mkdirSync(outDir, { recursive: true });
   const fileName = `${name.replace(/\s+/g, "-")}_${version}_${arch}.app.tar.gz`;
   fs.copyFileSync(archive, path.join(outDir, fileName));

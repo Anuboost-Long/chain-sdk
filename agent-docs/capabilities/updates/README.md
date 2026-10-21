@@ -29,7 +29,7 @@ lazify-chain). macOS only today.
 - **`chain build`** (with `"chain.updates"`) needs `CHAIN_UPDATE_KEY`
   (mapped to Tauri's signing variables), turns on
   `bundle.createUpdaterArtifacts`, then `writeUpdateFiles` copies the
-  archive + signature to `.chain/native/target/updates/` as
+  archive + signature to `released/updates/` as
   `<Name>_<version>_<arch>.app.tar.gz` and merges `latest.json` (same
   version: platforms add up; new version: fresh). `--notes <file>` fills
   `notes`. `CHAIN_SIGNING_IDENTITY` signs with a stable certificate —
@@ -60,7 +60,7 @@ chain updates key ~/keys/myapp-updates.key          # once
 CHAIN_UPDATE_KEY=~/keys/myapp-updates.key CHAIN_SIGNING_IDENTITY="My App Signing" \
   chain build --notes CHANGELOG-1.2.0.md            # Apple silicon
 CHAIN_UPDATE_KEY=… chain build --target x86_64-apple-darwin   # adds Intel to the same feed
-# upload .chain/native/target/updates/{latest.json,*.app.tar.gz} next to the feed URL
+# upload released/updates/{latest.json,*.app.tar.gz} next to the feed URL
 ```
 
 ## Files to check

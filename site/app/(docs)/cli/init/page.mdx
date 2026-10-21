@@ -44,7 +44,7 @@ notes-app/
 │       └── About.tsx
 ├── asset/
 ├── .chain/
-│   ├── native/      the native project (Rust, Tauri config, icons)
+│   ├── native/      the generated native project (Rust, Tauri config, icons)
 │   └── baseline/    a snapshot chain update merges against
 └── package.json
 ```
@@ -54,7 +54,6 @@ notes-app/
 - **`<name>` is a folder name,** created inside the folder you run the command from. It isn't a path.
 - **It only creates new apps.** If the folder already exists, `init` stops with an error instead of writing into it.
   To bring an existing app up to date, use [chain update](/cli/update/).
-- **The native project is tucked away in `.chain/native/`,** so your working folders are ordinary frontend ones. You
-  can still edit things there, like the window size in `tauri.conf.json`, and `chain update` keeps your changes.
-- **Commit `.chain/`.** It's part of your app, not build output. `.chain/baseline/` is what lets `chain update` merge
-  instead of overwrite.
+- **The generated native project lives in `.chain/native/`,** out of the way. It is Git-ignored except for its
+  `Cargo.lock`; edit native settings through `package.json` instead, because `chain` regenerates this folder.
+- **Commit `.chain/baseline/`.** It is what lets `chain update` merge instead of overwrite.
