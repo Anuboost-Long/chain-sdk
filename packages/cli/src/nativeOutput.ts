@@ -38,7 +38,10 @@ export interface NativeOutputState {
   crateCount: number;
   warnings: number;
   errors: number;
-  lastErrorLine: string | null;
+  /** The last Cargo/rustc error's whole message, for printFailureSummary(). */
+  errorMessage: string[];
+  /** Still collecting errorMessage: a blank line doesn't end it, the next diagnostic does. */
+  inErrorMessage: boolean;
   inDiagnosticBlock: boolean;
 }
 
@@ -49,7 +52,8 @@ export function freshState(): NativeOutputState {
     crateCount: 0,
     warnings: 0,
     errors: 0,
-    lastErrorLine: null,
+    errorMessage: [],
+    inErrorMessage: false,
     inDiagnosticBlock: false
   };
 }
@@ -89,8 +93,17 @@ function maybePrintStatus(label: string, svc: Tracked, color: Color): void {
  * Diagnostics (warning:/error: blocks, including their indented
  * continuation lines) are always printed in full — condensing never hides
  * a real build failure. */
+// What ends an error's message: a Tauri banner, even inside Cargo's block,
+// or — outside it — another diagnostic or Cargo moving on.
+const TAURI_BANNER = /^\s*(?:Error|Warn|Info)\s/;
+const NEXT_DIAGNOSTIC = /^\s*(?:warning:|Compiling\s|Finished\s|Running\s)|error[[:]/i;
+
 export function processLine(rawLine: string, state: NativeOutputState, color: Color): void {
   const line = rawLine.replace(/\x1b\[[0-9;]*m/g, "");
+  if (state.inErrorMessage) {
+    if (TAURI_BANNER.test(line) || (!state.inDiagnosticBlock && NEXT_DIAGNOSTIC.test(line))) state.inErrorMessage = false;
+    else if (line.trim()) state.errorMessage.push(line.trim());
+  }
   if (!line.trim()) {
     state.inDiagnosticBlock = false;
     return;
@@ -146,7 +159,7 @@ export function processLine(rawLine: string, state: NativeOutputState, color: Co
   if (/^\s*Error\s/.test(line)) {
     state.errors++;
     // Tauri's banner only wraps the cause; keep a Cargo/rustc error seen before it.
-    state.lastErrorLine ??= line.trim();
+    if (state.errorMessage.length === 0) state.errorMessage = [line.trim()];
     state.native.status = "error";
     state.native.detail = "failed";
     maybePrintStatus("Native", state.native, color);
@@ -161,7 +174,8 @@ export function processLine(rawLine: string, state: NativeOutputState, color: Co
   }
   if (/error(\[|:)/i.test(line)) {
     state.errors++;
-    state.lastErrorLine = line.trim();
+    state.errorMessage = [line.trim()];
+    state.inErrorMessage = true;
     state.inDiagnosticBlock = true;
     if (state.native.status !== "ready") {
       state.native.status = "error";
@@ -175,9 +189,17 @@ export function processLine(rawLine: string, state: NativeOutputState, color: Co
   console.log(`  ${color(ansi.dim, line)}`);
 }
 
-/** The closing line after `tauri build`/`tauri dev` exits non-zero, repeating
- * the last captured error so the cause isn't lost in the scrollback. */
+// A build script's error carries its whole stdout; its cause is at the end.
+const SUMMARY_TAIL_LINES = 8;
+
+/** The closing lines after `tauri build`/`tauri dev` exits non-zero: the last
+ * error's headline and the end of its message, where Cargo says why, so the
+ * cause isn't lost in the scrollback. */
 export function printFailureSummary(label: string, code: number, state: NativeOutputState, color: Color): void {
   console.log(`\n${color(ansi.red, `✘ ${label} failed (exit ${code}).`)}`);
-  if (state.lastErrorLine) console.log(`  ${color(ansi.red, state.lastErrorLine)}`);
+  const [headline, ...rest] = state.errorMessage;
+  if (!headline) return;
+  console.log(`  ${color(ansi.red, headline)}`);
+  if (rest.length > SUMMARY_TAIL_LINES) console.log(`  ${color(ansi.dim, "…")}`);
+  for (const line of rest.slice(-SUMMARY_TAIL_LINES)) console.log(`  ${line}`);
 }

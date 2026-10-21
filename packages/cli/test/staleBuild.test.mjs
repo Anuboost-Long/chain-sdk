@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { staleSources } from "../dist/staleBuild.js";
+import { buildStamp, staleSources } from "../dist/staleBuild.js";
 
 function cli(files) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "chain-stale-"));
@@ -34,4 +34,12 @@ test("sources newer than their build, or never built, are stale", () => {
     "src/types.d.ts": 999
   });
   assert.deepEqual(staleSources(root), ["scaffold.ts", path.join("schema", "table.ts")]);
+});
+
+test("the build stamp moves when any compiled file does", () => {
+  const root = cli({ "dist/bin.js": 100, "dist/schema/table.js": 300 });
+  assert.equal(buildStamp(root), 300_000);
+  fs.utimesSync(path.join(root, "dist/bin.js"), 400, 400);
+  assert.equal(buildStamp(root), 400_000);
+  assert.equal(buildStamp(cli({})), 0);
 });

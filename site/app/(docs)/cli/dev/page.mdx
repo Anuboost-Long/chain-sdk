@@ -34,8 +34,8 @@ $ npm run dev
 
 One line per real change, not one per compiled crate.
 
-Save a file under `src/` and the window updates. Change Rust code in `.chain/native/` and the native side rebuilds and
-relaunches.
+Save a file under `src/` and the window updates. `.chain/native/` is regenerated on every run, so edits there don't
+rebuild anything and are overwritten; native settings go in `package.json`. Press `r` to rebuild and relaunch the app.
 
 ## Keyboard shortcuts
 

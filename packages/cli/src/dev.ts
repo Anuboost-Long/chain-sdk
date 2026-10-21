@@ -23,6 +23,8 @@ import {
   tauriEnv
 } from "./nativeProject.js";
 import { syncPermissionsOrExit } from "./permissions.js";
+import { chainRoot } from "./scaffold.js";
+import { buildStamp } from "./staleBuild.js";
 
 export async function dev(args: string[]): Promise<void> {
   const cwd = process.cwd();
@@ -48,6 +50,12 @@ export async function dev(args: string[]): Promise<void> {
         { ...process.env, CARGO_TARGET_DIR: sharedCache }
       );
   if (cachePruned) console.log(color(ansi.gray, `  ${cachePruned}`) + "\n");
+
+  // A rebuilt CLI only reaches new processes: this one would restart Tauri
+  // with what it loaded (feature names, templates), so it says so instead.
+  const startedOn = buildStamp(chainRoot);
+  const cliRebuilt = () => buildStamp(chainRoot) !== startedOn;
+  const rebuiltHint = "chain's CLI was rebuilt since this chain dev started — quit (q) and run chain dev again to use it.";
 
   let state: NativeOutputState = freshState();
   let verbose = false;
@@ -176,6 +184,7 @@ export async function dev(args: string[]): Promise<void> {
       state.native.status = code ? "error" : "stopped";
       const restartHint = canReadKeys ? " — press r to restart, q to quit" : "";
       if (code) printFailureSummary("tauri dev", code, state, color);
+      if (code && cliRebuilt()) console.log(`  ${color(ansi.yellow, rebuiltHint)}`);
       const exitLine = `── tauri dev exited (code ${code ?? "unknown"})${restartHint} ──`;
       console.log(`  ${color(ansi.gray, exitLine)}`);
       if (!canReadKeys) process.exit(code ?? 1);
@@ -210,10 +219,25 @@ export async function dev(args: string[]): Promise<void> {
         return;
       }
       if (key === "r") {
+        if (cliRebuilt()) {
+          console.log(`  ${color(ansi.yellow, rebuiltHint)}`);
+          return;
+        }
         suppressExitMessage = true;
         console.log(`  ${color(ansi.gray, "── restarting ──")}`);
         const previous = child;
-        void killChildTree(previous).then(() => spawnTauri());
+        void killChildTree(previous).then(() => {
+          // Picks up package.json's "chain" settings, chain-sdk's templates and
+          // a `chain update` made while this ran — not only Rust and web edits.
+          try {
+            prepareChainApp(cwd);
+          } catch (error) {
+            console.log(`  ${color(ansi.red, `Couldn't regenerate .chain/native: ${(error as Error).message}`)}`);
+            console.log(`  ${color(ansi.gray, "── fix it, then press r again ──")}`);
+            return;
+          }
+          return spawnTauri();
+        });
         return;
       }
       if (key === "v") {

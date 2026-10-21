@@ -215,13 +215,28 @@ instead of depending on real terminal emulation:
   prints red, counts as an error and flips `Native` to ✘ even after a
   `Finished` (a bundling failure happens after cargo is done);
   `^\s*Warn\s` prints yellow. Both are single-line banners, so they
-  don't open a diagnostic block. Every `error:` line is kept in
-  `state.lastErrorLine` for `printFailureSummary()`. A Tauri `Error`
-  banner is kept only if nothing came before it, because it only wraps
-  the Cargo error that caused the failure.
-- When `tauri dev` exits non-zero, `printFailureSummary()` prints a red
-  `✘ tauri dev failed (exit N).` line and repeats the last error line
+  don't open a diagnostic block. The last `error:` and the rest of its
+  message are kept in `state.errorMessage` for `printFailureSummary()`
+  (lazify request 24 follow-up): collecting goes on past a blank line —
+  Cargo often puts the reason there (`package … depends on chain-core
+  with feature dev but chain-core does not have that feature`) — and
+  stops at a Tauri banner or, outside the block, at the next diagnostic
+  or `Compiling`/`Finished`/`Running`. A Tauri `Error` banner is kept
+  only if nothing came before it, because it only wraps the Cargo error
+  that caused the failure.
+- When `tauri dev`/`tauri build` exits non-zero, `printFailureSummary()`
+  prints a red `✘ … failed (exit N).` line, the error's headline, and the
+  last 8 lines of its message (`…` when it skipped some: a build
+  script's error carries its whole stdout, and the cause is at the end),
   before the usual `── tauri dev exited ──` line.
+- **A rebuilt CLI under a running `chain dev`** (`buildStamp()` in
+  `staleBuild.ts`, the newest `dist/**/*.js` mtime, taken at start): a
+  rebuild only reaches new processes, so `r` would restart Tauri with
+  the old feature names and templates still in memory (lazify hit
+  `chain-core/dev` after its rename to `dev-trace`). When the stamp
+  changed, `r` prints "chain's CLI was rebuilt since this chain dev
+  started — quit (q) and run chain dev again" instead of restarting, and
+  a failed exit adds the same line.
 - Colors are only emitted when `process.stdout.isTTY`; keyboard shortcuts
   (`r` restart, `v` toggle raw passthrough, `q`/Ctrl+C quit — kills the
   child, restores stdin) only attach when `process.stdin.isTTY`. Without
@@ -229,6 +244,14 @@ instead of depending on real terminal emulation:
   the same condensed log and exits with the child's own exit code when
   `tauri dev` exits — there's no separate "non-interactive fallback" path
   to keep in sync with the normal one.
+- **`r` regenerates `.chain/native` first** (`prepareChainApp`, as at
+  start), so package.json's `"chain"` settings, chain-sdk's templates and
+  a `chain update` from another terminal all reach the restarted app
+  (lazify follow-up). Everything else `spawnTauri()` needs — permissions,
+  features, read-only folders, the dev port — is already re-read on each
+  spawn. If regenerating throws (broken package.json), it says so and
+  waits for the next `r`. What `r` can't pick up — the CLI's own code —
+  gets the "rebuilt" line above instead.
 - A `generation` counter bumped on every (re)spawn guards `r`-restart:
   it stops a just-killed child's late stdout/exit events from clobbering
   the freshly restarted state.
