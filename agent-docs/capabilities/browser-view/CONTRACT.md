@@ -39,6 +39,36 @@ capability and is unaffected.
   focus, key presses go to the page in it, not to the app's page —
   app-level shortcuts that must keep working belong in the app menu.
 
+### Floating views
+
+With `floating` instead of `bounds`, the view gets **a small window of
+its own that stays above every app** — a page kept on screen next to
+the editor changing it, or over a full-screen app. Added for Lazify's
+request 23 (`docs/chain-sdk-requests/23-floating-page-window.md` in
+lazify-chain). It's a view like any other: same session, history,
+`decideNavigation`, `onNewWindow`, rules and scripts, `state`,
+`load`/`back`/`forward`/`reload`/`stop`, `runInFrames`.
+
+- The window opens centered on the app window's screen, `width` ×
+  `height` (default 480 × 320), resizable down to `minWidth` ×
+  `minHeight` (default 240 × 160). It can't be maximised or made full
+  screen. Its title is `title`, or the page's own title without one.
+  No toolbar: navigation is the app's (or the page's).
+- It floats above other apps' windows, on every desktop (Space) and over
+  full-screen apps, until closed. Clicking it doesn't bring the app's
+  own window forward, and it's left out of the window switcher (⌘\`).
+- Its page keeps running while the window isn't focused.
+- `setVisible(id, false)` hides the window and `true` shows it again;
+  hidden, its page is throttled like any hidden view. `setBounds()`
+  rejects `INVALID_ARGUMENT`: the user sizes and moves it.
+- **`onClose`** fires with `{ id }` when the user closes the window
+  (its title-bar button, ⌘W). The view is closed by then, as after
+  `close(id)`. The app's own `close(id)` doesn't fire it.
+- It closes, like every view, when the app page that made it reloads or
+  navigates away, and when that page's window closes.
+- Any number can be open; keeping one and re-pointing it with `load()`
+  is the app's choice.
+
 ## Sessions
 
 `session` names a persistent cookie and site-storage store (1–100
@@ -76,12 +106,15 @@ later.
 ### `create(options)`
 
 Places a view in the window of the app page that called it, at
-`bounds`, shown unless `visible: false`, and starts loading `url` (any
+`bounds` — or in a floating window of its own with `floating` (above;
+exactly one of the two) — shown unless `visible: false`, and starts loading `url` (any
 address a view may show — usually `http`/`https`, or `about:blank` for
 an empty tab).
 Resolves with its id once it's placed. Rejects `UNSUPPORTED` where
-`available` is false and `INVALID_ARGUMENT` for a bad `url`, `session`
-or `bounds` (not finite, or negative width/height).
+`available` is false (or `floating` where `availability().floating` is
+false) and `INVALID_ARGUMENT` for a bad `url`, `session` or `bounds`
+(not finite, or negative width/height), both or neither of `bounds`
+and `floating`, or `floating` sizes that aren't positive numbers.
 
 Creation-time settings, fixed for the view's life:
 
@@ -123,7 +156,8 @@ refused. A no-op for an id that's already closed.
 ### `setBounds(id, bounds)`, `setVisible(id, visible)`
 
 Move/resize and hide/show, as above. Reject `NOT_FOUND` for an unknown
-or closed id and `INVALID_ARGUMENT` for bad bounds.
+or closed id and `INVALID_ARGUMENT` for bad bounds, or `setBounds()` on
+a floating view.
 
 ### `load(id, url)`, `back`, `forward`, `reload`, `stop`
 
@@ -406,7 +440,8 @@ after the call isn't included. Rejects `NOT_FOUND` for an unknown view.
   own swipe (`swipeNavigation`) gives the gesture and its animation.
 - The app's page drawing over a view, or a view following an element
   by itself.
-- A separate OS window (that's `desktop.browser`), always-on-top
-  windows, devtools, find-in-page, printing, zoom of a view's page.
+- A separate browser window with a toolbar (that's `desktop.browser`),
+  window placement or a toolbar for floating views, devtools,
+  find-in-page, printing, zoom of a view's page.
 - Browsing policy — which popups to allow, which errors to show how,
   history and tab organisation. All app code.

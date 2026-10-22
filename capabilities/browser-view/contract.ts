@@ -31,6 +31,8 @@ export interface BrowserViewAvailability {
   pageScripts: boolean;
   /** runInFrames(). */
   runInFrames: boolean;
+  /** The `floating` option and onClose. */
+  floating: boolean;
 }
 
 /** In the app page's CSS pixels, relative to its viewport — what `getBoundingClientRect()` gives. */
@@ -41,12 +43,27 @@ export interface BrowserViewBounds {
   height: number;
 }
 
+/** A window of the view's own, above every app. Sizes in points. */
+export interface BrowserViewFloating {
+  /** Defaults to 480 × 320. */
+  width?: number;
+  height?: number;
+  /** Defaults to 240 × 160. */
+  minWidth?: number;
+  minHeight?: number;
+  /** Fixed window title. Defaults to following the page's own title. */
+  title?: string;
+}
+
 export interface BrowserViewCreateOptions {
   /** An address a view may show (CONTRACT.md) — http or https, never the app's own origin. */
   url: string;
   /** The persistent cookie and site-storage store, 1–100 characters. The same name is the same store as in desktop.browser. */
   session: string;
-  bounds: BrowserViewBounds;
+  /** Where in the app's window. Exactly one of `bounds` and `floating`. */
+  bounds?: BrowserViewBounds;
+  /** In a small window of its own that stays above every app, instead of in the app's window. */
+  floating?: BrowserViewFloating;
   /** Defaults to true. */
   visible?: boolean;
   /** Hold every navigation the page starts until answer(). Defaults to false: they go ahead. */
@@ -90,6 +107,11 @@ export interface BrowserViewLoadFailure {
   /** Engine-specific, for debugging only: never branch on these. */
   nativeCode: number;
   nativeDomain: string;
+}
+
+/** The user closed a floating view's window; the view is closed. */
+export interface BrowserViewClosed {
+  id: string;
 }
 
 /** The view's page process died; it shows nothing until reload() or load(). */
@@ -253,6 +275,7 @@ export interface BrowserViewApi {
   create(options: BrowserViewCreateOptions): Promise<string>;
   /** No-op for an id that's already closed. */
   close(id: string): Promise<void>;
+  /** Rejects INVALID_ARGUMENT for a floating view. */
   setBounds(id: string, bounds: BrowserViewBounds): Promise<void>;
   setVisible(id: string, visible: boolean): Promise<void>;
   load(id: string, url: string): Promise<void>;
@@ -267,6 +290,8 @@ export interface BrowserViewApi {
   onState(listener: (state: BrowserViewState) => void): BrowserViewUnsubscribe;
   onLoadFailed(listener: (failure: BrowserViewLoadFailure) => void): BrowserViewUnsubscribe;
   onCrash(listener: (crash: BrowserViewCrash) => void): BrowserViewUnsubscribe;
+  /** The user closed a floating view's window. Not fired by close(). */
+  onClose(listener: (closed: BrowserViewClosed) => void): BrowserViewUnsubscribe;
   onNavigationRequest(listener: (request: BrowserViewNavigationRequest) => void): BrowserViewUnsubscribe;
   onNewWindow(listener: (request: BrowserViewNewWindow) => void): BrowserViewUnsubscribe;
   /** Adds or replaces a session's rule list; every view on the session uses it from its next load. */

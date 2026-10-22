@@ -27,7 +27,8 @@ const NOTHING_AVAILABLE: BrowserViewAvailability = {
   pictureInPicture: false,
   rules: false,
   pageScripts: false,
-  runInFrames: false
+  runInFrames: false,
+  floating: false
 };
 
 async function call<T>(method: string, cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -88,7 +89,9 @@ export const browserView: BrowserViewApi = {
   },
 
   create: (options) =>
-    call<string>("create", "browser_view_create", { options: { ...options, bounds: plain(options.bounds) } }),
+    call<string>("create", "browser_view_create", {
+      options: { ...options, bounds: options.bounds && plain(options.bounds) }
+    }),
   close: (id) => call<void>("close", "browser_view_close", { id }),
   setBounds: (id, bounds) => call<void>("setBounds", "browser_view_set_bounds", { id, bounds: plain(bounds) }),
   setVisible: (id, visible) => call<void>("setVisible", "browser_view_set_visible", { id, visible }),
@@ -103,6 +106,7 @@ export const browserView: BrowserViewApi = {
   onState: (listener) => subscribe("chain://browser-view-state", listener),
   onLoadFailed: (listener) => subscribe("chain://browser-view-load-failed", listener),
   onCrash: (listener) => subscribe("chain://browser-view-crash", listener),
+  onClose: (listener) => subscribe("chain://browser-view-close", listener),
   onNavigationRequest: (listener) => subscribe("chain://browser-view-navigation-request", listener),
   onNewWindow: (listener) => subscribe("chain://browser-view-new-window", listener),
 

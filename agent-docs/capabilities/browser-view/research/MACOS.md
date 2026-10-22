@@ -329,3 +329,59 @@ webView:willSubmitForm:submissionHandler:
   carry Chain's `chain-view-` prefix, so Chain's own cleanup doesn't
   touch them. Harmless and small, but they accumulate with every
   rejected list.
+
+## Floating views (request 23), researched 21 October 2026
+
+Lazify's request 23 (`docs/chain-sdk-requests/23-floating-page-window.md`
+in lazify-chain): one page in a small window above every app, on a
+session views already use. Electron Lazify did it with a `BrowserWindow`
+(`setAlwaysOnTop(true, "floating")`, `setVisibleOnAllWorkspaces(true,
+{ visibleOnFullScreen: true })`, `maximizable`/`fullscreenable: false`,
+`skipTaskbar`, `backgroundThrottling: false`, centered, 480 × 320, min
+240 × 160).
+
+- **Why a view, not `desktop.browser`**: everything the request lists
+  beyond "float" — `decideNavigation`, `onNewWindow`, session rules and
+  page scripts, `state` — is the view's own machinery, keyed by the
+  view and its session. Hosting the same `WKWebView` in a window of its
+  own reuses all of it; a `desktop.browser` window would need each one
+  added (and it allows one window per session, which collides with the
+  views already on `lazify-web`/`lazify-preview`).
+- **Window**: an `NSPanel`, not a Tauri window — Chain's views are
+  never Tauri webviews (IPC isolation, see README), and a panel is what
+  AppKit lets float over other apps without activating ours.
+  - `NSWindowStyleMaskNonactivatingPanel`: clicking it doesn't bring
+    the app (and its main window) forward over the editor next to it.
+    The panel still becomes key, so the page gets typing.
+  - `level = NSFloatingWindowLevel` (Electron's "floating").
+  - `collectionBehavior = CanJoinAllSpaces | FullScreenAuxiliary |
+    IgnoresCycle | FullScreenDisallowsTiling`. NSWindow.h: at most one
+    of FullScreenPrimary/Auxiliary/None — Auxiliary ("can be shown with
+    the fullscreen window") is the one that matters, so FullScreenNone
+    can't also be set. IgnoresCycle keeps it out of ⌘\`.
+  - Auxiliary still lets `-toggleFullScreen:` work (NSWindow.h: "A
+    window must have FullScreenAuxiliary or FullScreenPrimary"), so the
+    panel subclass overrides `toggleFullScreen:` and `zoom:` to do
+    nothing and the zoom button is disabled: no full screen, no
+    maximise, by any route (button, double-click, menu).
+  - `hidesOnDeactivate = false`: NSPanel's default is true, which
+    would hide it the moment the user clicks the editor.
+  - `excludedFromWindowsMenu`, `releasedWhenClosed = false` (Rust owns it).
+  - `contentMinSize` for the minimum; the view fills the content view
+    (autoresizing width + height).
+- **Electron's "visible on full screen"** turns the app into a
+  UIElement process and back (`TransformProcessType`), which flickers
+  the Dock icon. A non-activating `NSPanel` with FullScreenAuxiliary
+  should appear over another app's full-screen Space without that —
+  **not verified yet** (it needs a person to put an app in full screen
+  and look; screenshots aren't used for verification here).
+- **Throttling**: WebKit throttles a page whose window is hidden or
+  fully occluded, not one that's visible but unfocused. A floating
+  panel is above other apps' windows, so it stays visible; hidden with
+  `setVisible(false)` it's throttled like any hidden view.
+- **Closing**: `windowWillClose:` on the panel's delegate is the user
+  closing it (title-bar button, ⌘W). Chain then closes the view as
+  `close(id)` does and reports it (`onClose`), since otherwise the app
+  can't know. The app's own `close(id)` doesn't report. Closing the
+  app's window or reloading its page closes floating views too, as for
+  embedded ones (the command layer already does this by owner).

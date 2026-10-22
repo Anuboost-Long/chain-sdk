@@ -1,5 +1,6 @@
 // Bridges the browser-view capability contract (capabilities/browser-view
-// in chain-sdk): other sites shown inside the app's window. The views are
+// in chain-sdk): other sites shown inside the app's window, or floating
+// above every app in a window of their own. The views are
 // the OS's own web views, made and driven by chain_core::browser_view on
 // the main thread — never Tauri webviews, so they never get the app's IPC.
 // This file routes commands there, emits the views' events, closes a page's
@@ -9,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{mpsc, Mutex};
 
-use chain_core::browser_view::{self as core, Bounds, BrowserViewError, Event};
+use chain_core::browser_view::{self as core, Bounds, BrowserViewError, Event, Floating};
 use tauri::{Emitter, Manager};
 
 #[derive(Default)]
@@ -36,6 +37,10 @@ pub fn setup(app: &tauri::App) {
             Event::State(state) => app.emit("chain://browser-view-state", state),
             Event::LoadFailed(failure) => app.emit("chain://browser-view-load-failed", failure),
             Event::Crash(crash) => app.emit("chain://browser-view-crash", crash),
+            Event::Closed(closed) => {
+                app.state::<BrowserViewState>().owners.lock().expect("browser-view mutex poisoned").remove(&closed.id);
+                app.emit("chain://browser-view-close", closed)
+            }
             Event::NewWindow(request) => app.emit("chain://browser-view-new-window", request),
             Event::NavigationRequest(request) => {
                 let request_id = request.request_id.clone();
@@ -119,6 +124,7 @@ pub struct Availability {
     rules: bool,
     page_scripts: bool,
     run_in_frames: bool,
+    floating: bool,
 }
 
 #[tauri::command]
@@ -138,6 +144,7 @@ pub fn browser_view_availability() -> Availability {
         rules: all,
         page_scripts: all,
         run_in_frames: all,
+        floating: core::floating_supported(),
     }
 }
 
@@ -153,7 +160,8 @@ fn session_name(session: &str) -> Result<String, String> {
 pub struct CreateOptions {
     url: String,
     session: String,
-    bounds: Bounds,
+    bounds: Option<Bounds>,
+    floating: Option<Floating>,
     visible: Option<bool>,
     decide_navigation: Option<bool>,
     allow_fullscreen: Option<bool>,
@@ -170,7 +178,7 @@ pub async fn browser_view_create(app: tauri::AppHandle, webview: tauri::Webview,
     let app_origin = app.config().build.dev_url.clone();
     core::view_url(&options.url, app_origin.as_ref()).map_err(to_browser_view_command_error)?;
     let session = session_name(&options.session)?;
-    let bounds = options.bounds.checked().map_err(to_browser_view_command_error)?;
+    let placement = core::placement(options.bounds, options.floating).map_err(to_browser_view_command_error)?;
     let (tx, rx) = mpsc::channel();
     #[cfg(target_os = "macos")]
     webview
@@ -180,7 +188,7 @@ pub async fn browser_view_create(app: tauri::AppHandle, webview: tauri::Webview,
                 session_key: chain_core::browser::session_key(&session),
                 session: &session,
                 url: &options.url,
-                bounds,
+                placement,
                 visible: options.visible.unwrap_or(true),
                 app_origin,
                 decide_navigation: options.decide_navigation.unwrap_or(false),
@@ -192,7 +200,7 @@ pub async fn browser_view_create(app: tauri::AppHandle, webview: tauri::Webview,
         })
         .map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "macos"))]
-    let _ = (&tx, session, bounds, app_origin);
+    let _ = (&tx, session, placement, app_origin);
     let id = wait(rx).await?;
     let owner = (webview.label().to_string(), webview.window().label().to_string());
     app.state::<BrowserViewState>().owners.lock().expect("browser-view mutex poisoned").insert(id.clone(), owner);

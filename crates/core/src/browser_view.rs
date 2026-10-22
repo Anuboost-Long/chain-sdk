@@ -1,5 +1,6 @@
 //! BrowserView capability — see /agent-docs/capabilities/browser-view/CONTRACT.md.
-//! Other sites shown inside the app's own window. A view is a web view of
+//! Other sites shown inside the app's own window, or in a floating window
+//! of their own above every app. A view is a web view of
 //! the OS's own, added above the app's page — never a Tauri webview, which
 //! would get the app's IPC and stop Tauri treating the window as a webview
 //! window. The Tauri layer (packages/cli/templates/browser_view.rs) only
@@ -70,6 +71,56 @@ impl Bounds {
     pub fn in_window(self, page_x: f64, page_y: f64, zoom: f64) -> Self {
         Self { x: page_x + self.x * zoom, y: page_y + self.y * zoom, width: self.width * zoom, height: self.height * zoom }
     }
+}
+
+/// The `floating` option: a window of the view's own, in points.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Floating {
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub min_width: Option<f64>,
+    pub min_height: Option<f64>,
+    pub title: Option<String>,
+}
+
+/// A floating view's window with the defaults filled in. Never smaller than its minimum.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FloatingWindow {
+    pub width: f64,
+    pub height: f64,
+    pub min_width: f64,
+    pub min_height: f64,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Placement {
+    InWindow(Bounds),
+    Floating(FloatingWindow),
+}
+
+/// Where `create()` puts the view: exactly one of `bounds` and `floating`.
+pub fn placement(bounds: Option<Bounds>, floating: Option<Floating>) -> Result<Placement, BrowserViewError> {
+    let floating = match (bounds, floating) {
+        (Some(bounds), None) => return Ok(Placement::InWindow(bounds.checked()?)),
+        (None, Some(floating)) => floating,
+        _ => return Err(BrowserViewError::InvalidArgument("give a view exactly one of bounds and floating".to_string())),
+    };
+    let size = |value: Option<f64>, default: f64, name: &str| match value {
+        None => Ok(default),
+        Some(v) if v.is_finite() && v > 0.0 => Ok(v),
+        Some(v) => Err(BrowserViewError::InvalidArgument(format!("floating.{name} must be a positive number, got {v}"))),
+    };
+    let min_width = size(floating.min_width, 240.0, "minWidth")?;
+    let min_height = size(floating.min_height, 160.0, "minHeight")?;
+    Ok(Placement::Floating(FloatingWindow {
+        width: size(floating.width, 480.0, "width")?.max(min_width),
+        height: size(floating.height, 320.0, "height")?.max(min_height),
+        min_width,
+        min_height,
+        title: floating.title,
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -196,6 +247,12 @@ pub struct LoadFailure {
 pub struct Crash {
     pub id: String,
     pub url: String,
+}
+
+/// The user closed a floating view's window.
+#[derive(Debug, Clone, Serialize)]
+pub struct Closed {
+    pub id: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -442,6 +499,7 @@ pub enum Event {
     State(State),
     LoadFailed(LoadFailure),
     Crash(Crash),
+    Closed(Closed),
     NavigationRequest(NavigationRequest),
     NewWindow(NewWindow),
     HeldWindow { held_id: String },
@@ -454,14 +512,14 @@ pub use elsewhere::*;
 /// Not built yet off macOS (see research/): every call is UNSUPPORTED.
 #[cfg(not(target_os = "macos"))]
 mod elsewhere {
-    use super::{Bounds, BrowserViewError, Event, FrameResult, State};
+    use super::{Bounds, BrowserViewError, Event, FrameResult, Placement, State};
 
     pub struct Create<'a> {
         pub page: *mut std::ffi::c_void,
         pub session_key: [u8; 16],
         pub session: &'a str,
         pub url: &'a str,
-        pub bounds: Bounds,
+        pub placement: Placement,
         pub visible: bool,
         pub app_origin: Option<reqwest::Url>,
         pub decide_navigation: bool,
@@ -479,6 +537,9 @@ mod elsewhere {
         false
     }
     pub fn picture_in_picture_supported() -> bool {
+        false
+    }
+    pub fn floating_supported() -> bool {
         false
     }
     pub fn set_sink(_sink: impl Fn(Event) + Send + Sync + 'static) {}
@@ -530,7 +591,7 @@ mod elsewhere {
 #[cfg(target_os = "macos")]
 pub use macos::{
     answer, close, create, drop_held, go, navigate, reload, remove_rules, remove_script, reply, run_in_frames, set_bounds, set_rules, set_script,
-    picture_in_picture_supported, set_sink, set_visible, state, stop, supported, Create,
+    floating_supported, picture_in_picture_supported, set_sink, set_visible, state, stop, supported, Create,
 };
 
 #[cfg(target_os = "macos")]
@@ -547,11 +608,12 @@ mod macos {
     use objc2::runtime::{AnyObject, NSObject, ProtocolObject, Sel};
     use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly, Message as _};
     use objc2_app_kit::{
-        NSAutoresizingMaskOptions, NSEvent, NSEventMask, NSEventType, NSMenu, NSModalResponseOK, NSOpenPanel, NSResponder, NSUserInterfaceItemIdentification, NSView,
-        NSWindowOrderingMode,
+        NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent, NSEventMask, NSEventType, NSFloatingWindowLevel, NSMenu, NSModalResponseOK, NSOpenPanel, NSPanel,
+        NSResponder, NSUserInterfaceItemIdentification, NSView, NSWindow, NSWindowButton, NSWindowCollectionBehavior, NSWindowDelegate, NSWindowOrderingMode,
+        NSWindowStyleMask,
     };
     use objc2_foundation::{
-        ns_string, NSArray, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions,
+        ns_string, NSArray, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions, NSNotification,
         NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSOperatingSystemVersion, NSPoint, NSProcessInfo, NSRect, NSSize, NSString,
         NSURLRequest, NSURL, NSUUID,
     };
@@ -602,6 +664,10 @@ mod macos {
         content: Retained<WKUserContentController>,
         // Every frame that reported in since the page's document started (FRAME_SCRIPT).
         frames: Vec<Retained<WKFrameInfo>>,
+        // A floating view's own window; None for a view in the app's window.
+        panel: Option<Retained<FloatingPanel>>,
+        // The panel's title follows the page's unless `floating.title` fixed it.
+        follows_title: bool,
     }
 
     /// A session's rules and scripts, put on each of its views.
@@ -818,8 +884,36 @@ mod macos {
             ) {
                 if let Owner::View(id) = &self.ivars().owner {
                     emit_state(id);
+                    follow_title(id);
                 }
             }
+        }
+
+        unsafe impl NSWindowDelegate for ViewDelegate {
+            #[unsafe(method(windowWillClose:))]
+            fn window_will_close(&self, _notification: &NSNotification) {
+                if let Owner::View(id) = &self.ivars().owner {
+                    remove(id, false);
+                    emit(Event::Closed(Closed { id: id.clone() }));
+                }
+            }
+        }
+    );
+
+    define_class!(
+        // A floating view's window, which never goes full screen or zooms,
+        // whatever asks: the green button, a double-click on the title bar,
+        // the View menu. FullScreenAuxiliary alone would still allow it.
+        #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+        #[thread_kind = MainThreadOnly]
+        struct FloatingPanel;
+
+        impl FloatingPanel {
+            #[unsafe(method(toggleFullScreen:))]
+            fn toggle_full_screen(&self, _sender: Option<&AnyObject>) {}
+
+            #[unsafe(method(zoom:))]
+            fn zoom(&self, _sender: Option<&AnyObject>) {}
         }
     );
 
@@ -1128,7 +1222,7 @@ mod macos {
         /// Whose rules and scripts it gets (setRules/setScript).
         pub session: &'a str,
         pub url: &'a str,
-        pub bounds: Bounds,
+        pub placement: Placement,
         pub visible: bool,
         pub app_origin: Option<reqwest::Url>,
         pub decide_navigation: bool,
@@ -1148,15 +1242,18 @@ mod macos {
         supported() && unsafe { objc2::ffi::class_respondsToSelector(objc2::class!(WKPreferences), picture_in_picture_selector()).as_bool() }
     }
 
-    /// A web view of its own above the app's page, on the session's store,
-    /// loading `url`. It's never a Tauri webview: no IPC, no app scripts.
-    /// Resolves with its id. Main thread.
+    /// A web view of its own above the app's page — or in a floating window
+    /// of its own — on the session's store, loading `url`. It's never a
+    /// Tauri webview: no IPC, no app scripts. Resolves with its id. Main thread.
     pub fn create(options: Create<'_>) -> Result<String, BrowserViewError> {
         let mtm = MainThreadMarker::new().ok_or_else(|| BrowserViewError::Other("views are created on the main thread".to_string()))?;
         // SAFETY: Tauri's PlatformWebview::inner() is the page's WKWebView, alive for the with_webview callback.
         let page = unsafe { Retained::retain(options.page.cast::<WKWebView>()) }
             .ok_or_else(|| BrowserViewError::Other("the app page has no web view".to_string()))?;
         let superview = unsafe { page.superview() }.ok_or_else(|| BrowserViewError::Other("the app page isn't in a window".to_string()))?;
+        if matches!(options.placement, Placement::Floating(_)) && !floating_supported() {
+            return Err(BrowserViewError::Unsupported("floating views need macOS 14 or later".to_string()));
+        }
         let id = with(|r| r.next_id());
         let delegate = ViewDelegate::new(mtm, Owner::View(id.clone()));
         let content = unsafe {
@@ -1193,13 +1290,25 @@ mod macos {
                 webview.addObserver_forKeyPath_options_context(&delegate, &NSString::from_str(key), NSKeyValueObservingOptions::New, null_mut());
             }
         }
-        webview.setHidden(!options.visible);
-        // Keeps its distance from the top when the window resizes, until the app places it again.
-        if !superview.isFlipped() {
-            webview.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
-        }
-        superview.addSubview_positioned_relativeTo(&webview, NSWindowOrderingMode::Above, None);
-        place(&page, &webview, options.bounds);
+        let (panel, follows_title) = match &options.placement {
+            Placement::InWindow(bounds) => {
+                webview.setHidden(!options.visible);
+                // Keeps its distance from the top when the window resizes, until the app places it again.
+                if !superview.isFlipped() {
+                    webview.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
+                }
+                superview.addSubview_positioned_relativeTo(&webview, NSWindowOrderingMode::Above, None);
+                place(&page, &webview, *bounds);
+                (None, false)
+            }
+            Placement::Floating(window) => {
+                let panel = floating_panel(mtm, window, &webview, &delegate);
+                if options.visible {
+                    panel.orderFrontRegardless();
+                }
+                (Some(panel), window.title.is_none())
+            }
+        };
         with(|r| {
             r.app_origin = options.app_origin;
             r.views.insert(
@@ -1217,6 +1326,8 @@ mod macos {
                     session: options.session.to_string(),
                     content,
                     frames: Vec::new(),
+                    panel,
+                    follows_title,
                 },
             );
         });
@@ -1224,6 +1335,57 @@ mod macos {
         install_input_monitor();
         navigate(&id, options.url)?;
         Ok(id)
+    }
+
+    /// Floating views need nothing beyond what views do; their own flag for a platform added later.
+    pub fn floating_supported() -> bool {
+        supported()
+    }
+
+    // Above every app, on every Space and over full-screen apps, without
+    // activating the app when clicked (research/MACOS.md "Floating views").
+    fn floating_panel(mtm: MainThreadMarker, window: &FloatingWindow, webview: &WKWebView, delegate: &ViewDelegate) -> Retained<FloatingPanel> {
+        let style =
+            NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Resizable | NSWindowStyleMask::NonactivatingPanel;
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(window.width, window.height));
+        let panel: Retained<FloatingPanel> = unsafe {
+            msg_send![super(FloatingPanel::alloc(mtm).set_ivars(())), initWithContentRect: frame, styleMask: style, backing: NSBackingStoreType::Buffered, defer: false]
+        };
+        unsafe {
+            // Rust keeps it alive; AppKit's own release on close would be a second one.
+            panel.setReleasedWhenClosed(false);
+        }
+        panel.setFloatingPanel(true);
+        panel.setLevel(NSFloatingWindowLevel);
+        panel.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::IgnoresCycle
+                | NSWindowCollectionBehavior::FullScreenDisallowsTiling,
+        );
+        // NSPanel hides when the app deactivates by default: exactly when it's needed.
+        panel.setHidesOnDeactivate(false);
+        panel.setExcludedFromWindowsMenu(true);
+        panel.setContentMinSize(NSSize::new(window.min_width, window.min_height));
+        if let Some(zoom) = panel.standardWindowButton(NSWindowButton::ZoomButton) {
+            zoom.setEnabled(false);
+        }
+        panel.setTitle(&NSString::from_str(window.title.as_deref().unwrap_or("")));
+        webview.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        panel.setContentView(Some(webview));
+        panel.setDelegate(Some(ProtocolObject::from_ref(delegate)));
+        panel.center();
+        panel
+    }
+
+    fn follow_title(id: &str) {
+        let Some((panel, webview)) =
+            with(|r| r.views.get(id).filter(|view| view.follows_title).and_then(|view| Some((view.panel.clone()?, view.webview.clone()))))
+        else {
+            return;
+        };
+        let title = unsafe { webview.title() }.unwrap_or_default();
+        panel.setTitle(&title);
     }
 
     // Page CSS pixels → the page's own points (page zoom) → its superview's.
@@ -1237,8 +1399,11 @@ mod macos {
     }
 
     pub fn set_bounds(id: &str, bounds: Bounds) -> Result<(), BrowserViewError> {
-        let (webview, page) = with(|r| r.views.get(id).map(|view| (view.webview.clone(), view.page.load())))
+        let (webview, page, floating) = with(|r| r.views.get(id).map(|view| (view.webview.clone(), view.page.load(), view.panel.is_some())))
             .ok_or_else(|| not_found(id))?;
+        if floating {
+            return Err(BrowserViewError::InvalidArgument(format!("view {id} floats in its own window, which the user sizes")));
+        }
         if let Some(page) = page {
             place(&page, &webview, bounds);
         }
@@ -1246,13 +1411,23 @@ mod macos {
     }
 
     pub fn set_visible(id: &str, visible: bool) -> Result<(), BrowserViewError> {
-        webview(id)?.setHidden(!visible);
+        let (webview, panel) = with(|r| r.views.get(id).map(|view| (view.webview.clone(), view.panel.clone()))).ok_or_else(|| not_found(id))?;
+        match panel {
+            Some(panel) if visible => panel.orderFrontRegardless(),
+            Some(panel) => panel.orderOut(None),
+            None => webview.setHidden(!visible),
+        }
         Ok(())
     }
 
     /// Removes the view: no more events, held navigations refused. A no-op
     /// for an unknown id. Main thread.
     pub fn close(id: &str) {
+        remove(id, true);
+    }
+
+    // `close_window` is false when the user is already closing a floating view's window.
+    fn remove(id: &str, close_window: bool) {
         let Some((view, pending, held, replies)) = with(|r| {
             let view = r.views.remove(id)?;
             let pending: Vec<_> = r.pending.extract_if(|_, p| p.view == id).map(|(_, p)| p.decide).collect();
@@ -1274,6 +1449,12 @@ mod macos {
             for webview in held {
                 webview.stopLoading();
                 webview.setNavigationDelegate(None);
+            }
+        }
+        if let Some(panel) = &view.panel {
+            panel.setDelegate(None);
+            if close_window {
+                panel.close();
             }
         }
         view.webview.removeFromSuperview();
@@ -1772,6 +1953,26 @@ mod tests {
         assert!(Bounds { width: -1.0, ..bounds }.checked().is_err());
         assert!(Bounds { x: f64::NAN, ..bounds }.checked().is_err());
         assert_eq!(bounds.in_window(0.0, 28.0, 1.5), Bounds { x: 15.0, y: 88.0, width: 450.0, height: 300.0 });
+    }
+
+    #[test]
+    fn a_view_is_placed_in_the_window_or_floats_never_both() {
+        let bounds = Bounds { x: 0.0, y: 0.0, width: 300.0, height: 200.0 };
+        assert_eq!(placement(Some(bounds), None).unwrap(), Placement::InWindow(bounds));
+        assert!(placement(None, None).is_err());
+        assert!(placement(Some(bounds), Some(Floating::default())).is_err());
+        assert_eq!(
+            placement(None, Some(Floating::default())).unwrap(),
+            Placement::Floating(FloatingWindow { width: 480.0, height: 320.0, min_width: 240.0, min_height: 160.0, title: None })
+        );
+        let small = Floating { width: Some(100.0), min_height: Some(400.0), title: Some("Preview".into()), ..Floating::default() };
+        assert_eq!(
+            placement(None, Some(small)).unwrap(),
+            Placement::Floating(FloatingWindow { width: 240.0, height: 400.0, min_width: 240.0, min_height: 400.0, title: Some("Preview".into()) })
+        );
+        for bad in [Floating { width: Some(0.0), ..Floating::default() }, Floating { min_height: Some(f64::NAN), ..Floating::default() }] {
+            assert!(matches!(placement(None, Some(bad)), Err(BrowserViewError::InvalidArgument(_))));
+        }
     }
 
     #[test]
