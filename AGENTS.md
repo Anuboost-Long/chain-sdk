@@ -118,7 +118,7 @@ holds the name and identifier), so a deleted or broken one comes back;
 only its `Cargo.lock` is committed. `chain build` compiles into `.cached/`
 (the build cache; `"chain": { "cache": false }` in package.json deletes it
 after every build) and copies only what ships, the app and its installers,
-into `released/`.
+into `release/<os>-<arch>/` (the update feed, if any, into `release-updates/`).
 `update` does a real three-way merge (via `git merge-file`, baseline
 snapshot in `.chain/baseline/`) so developer edits survive — files the
 developer never touched get the new template silently; files that

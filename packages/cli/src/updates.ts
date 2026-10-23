@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { readAppIdentity } from "./native.js";
-import { releasedDir, resolveTauriBin } from "./nativeProject.js";
+import { resolveTauriBin, updateFilesDir } from "./nativeProject.js";
 
 export interface UpdatesConfig {
   feed: string;
@@ -109,7 +109,7 @@ export function mergeFeed(
   return { version: build.version, ...(notes ? { notes } : {}), pub_date: build.date, platforms };
 }
 
-/** Copies the signed archive from Cargo's `target` into released/updates/
+/** Copies the signed archive from Cargo's `target` into release-updates/
  * under a versioned name and writes the feed. */
 export function writeUpdateFiles(
   cwd: string,
@@ -125,7 +125,7 @@ export function writeUpdateFiles(
   if (!fs.existsSync(archive) || !fs.existsSync(`${archive}.sig`)) {
     throw new Error(`the signed update archive isn't at ${archive}(.sig)`);
   }
-  const outDir = path.join(releasedDir(cwd), "updates");
+  const outDir = updateFilesDir(cwd);
   fs.mkdirSync(outDir, { recursive: true });
   const fileName = `${name.replace(/\s+/g, "-")}_${version}_${arch}.app.tar.gz`;
   fs.copyFileSync(archive, path.join(outDir, fileName));

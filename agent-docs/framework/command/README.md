@@ -85,7 +85,8 @@ touching any of this:
   incremental.
 - **Only `Cargo.lock` is the app's.** `ensureGitignore` replaces a
   blanket `.chain/` rule with `/.chain/native/*` + `!/.chain/native/Cargo.lock`
-  (plus `/.cached/` and `/released/`),
+  (plus `/.cached/`, `/release/` and `/release-updates/`; an older
+  `/released/` line is replaced),
   so the lock (pinned crate versions) and `.chain/baseline/` are
   committed and everything generated isn't. Chain never touches the git
   index: an app that already tracked its native files untracks them once
@@ -122,13 +123,30 @@ dev:web"`) unchanged — `npm run` itself walks up looking for the
   from its `tauri.conf.json`. Its `target/` then moves to `.cached/`
   (only if it holds more than the dev inspector's
   `chain-inspector.json`, and only if `.cached/` doesn't exist yet).
-- **`released/` is only what ships** (`collectReleased` in `build.ts`).
-  After a successful build it's emptied, except `released/updates/` (the
-  feed collects every architecture's build of a version), and gets the
+  An app that shipped into `released/` (no `Cargo.toml` there) gets it
+  renamed to `release/`, its `updates/` moved out to `release-updates/`
+  first, unless `release/` already exists. Entries of a flat `release/`
+  (from before the per-architecture folders) move into the folder their
+  installer's name implies (`splitFlatRelease`), else the host's.
+- **`release/` is only what ships** (`collectRelease` in `build.ts`).
+  Tauri never empties its bundle folders, so `clearBundles` deletes this
+  build's `bundle/` before Tauri runs — otherwise a bundle from an earlier
+  build or app name would ship again. After a successful build only this
+  build's folder, `release/<os>-<arch>/` (`releaseFolder`: `macos-arm64`,
+  `macos-x64`, `macos-universal`, `windows-x64`, …; the host's without
+  `--target`), is emptied, and it gets the
   `.app`/`.dmg`/`.msi`/`.exe`/`.deb`/`.rpm`/`.AppImage` entries of each
   Tauri bundle folder under `.cached/[<triple>/]<release|debug>/bundle/`.
   `.app` copies keep their symlinks (`verbatimSymlinks`). Helper files
   such as `bundle_dmg.sh` and the updater's `.app.tar.gz` stay in the cache.
+- **`--target macos-all`** is Chain's, not Tauri's: `targetRuns` turns it
+  into three `tauri build`s, universal first, then `aarch64-apple-darwin`
+  and `x86_64-apple-darwin`. The universal build compiles both thin
+  architectures into the same `.cached`, so the next two recompile only
+  the app's own crate (its config differs) and bundle; they also skip `beforeBuildCommand` (`--config
+  build.beforeBuildCommand: null`), since the frontend is identical. With
+  `chain.updates`, the thin builds' feed entries replace the universal
+  archive for their platform key, so updates stay small.
 - **The build cache is `.cached/`** (`buildCacheDir`): `chain build`
   sets `CARGO_TARGET_DIR` to it unless the developer set their own.
   `"chain": { "cache": false }` in package.json (`keepsBuildCache`; any
@@ -183,7 +201,7 @@ costs ~1.1 GB and a second app adds ~250 MB (and built in 3 s, not 30 s).
 It's a pure cache — deleting it only costs a rebuild. Two apps building at
 once wait on Cargo's lock ("Blocking waiting for file lock") rather than
 corrupting anything. `chain build` deliberately doesn't share it, so
-release bundles still land in the app's own `.cached/release/bundle` (copied to `released/`).
+release bundles still land in the app's own `.cached/release/bundle` (copied to `release/`).
 The shared dir is also why the dev inspector's info file is no longer
 located relative to the running binary (see `chain inspect` below).
 
@@ -417,7 +435,8 @@ build` also signs and publishes the app's update
 private key `chain updates key <file>` made, outside the app;
 `CHAIN_UPDATE_KEY_PASSWORD` if it has one), turns on Tauri's updater
 archive, and writes `<Name>_<version>_<arch>.app.tar.gz`, its `.sig` and
-`latest.json` to `released/updates/` — builds of one version
+`latest.json` to `release-updates/` (apart from the app, and outside
+`.cached` so a cleared cache keeps the feed) — builds of one version
 for different `--target`s add up in one feed. `--notes <file>` puts
 release notes in the feed. Independently, `CHAIN_SIGNING_IDENTITY` signs
 the app with a keychain code-signing identity instead of ad-hoc, which
@@ -905,7 +924,7 @@ reached 6.2 GB, 1.7 GB of it stale duplicate hashes).
 - **`chain clean`** (inside an app) runs `cargo clean` on
   `.chain/native/Cargo.toml` twice: once with `CARGO_TARGET_DIR` set to
   `.cached` (the app's release build cache from `chain build`; the built
-  app in `released/` stays), and once as `cargo clean -p <package>` against the
+  app in `release/` stays), and once as `cargo clean -p <package>` against the
   shared dev cache (see "Shared build cache"), which drops only this
   app's own crate and keeps the compiled dependencies other Chain apps
   reuse. The package name comes from the manifest's first `name =`.

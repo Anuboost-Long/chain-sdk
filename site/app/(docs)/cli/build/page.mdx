@@ -27,15 +27,16 @@ $ npm run build
 ● Build finished
 ```
 
-The finished app and its installer are the only things in `released/`:
+The finished app and its installer are the only things in `release/`, in a folder for the platform and architecture:
 
 ```text
-released/
-├── notes-app.app
-└── notes-app_0.1.0_aarch64.dmg
+release/
+└── macos-arm64/
+    ├── notes-app.app
+    └── notes-app_0.1.0_aarch64.dmg
 ```
 
-On Windows that's the `.msi` and setup `.exe`; on Linux the `.deb`, `.rpm` and `.AppImage`.
+Other targets get their own folder (`macos-x64`, `macos-universal`, `windows-x64`, `windows-arm64`, `linux-x64`). On Windows that's the `.msi` and setup `.exe` (the installers set up WebView2, so the bare app `.exe` isn't included); on Linux the `.deb`, `.rpm` and `.AppImage`.
 
 ## Behavior
 
@@ -46,14 +47,20 @@ On Windows that's the `.msi` and setup `.exe`; on Linux the `.deb`, `.rpm` and `
   build.
 - **Failures end with a summary.** If the build fails, it ends with `✘ Build failed` and repeats the error that caused
   it.
-- **Each build replaces `released/`.** The previous build's app and installers are removed, so what's there is always
-  the latest build. Only `released/updates/`, the update feed, is kept.
+- **Each build replaces its own folder in `release/`.** The previous build's app and installers for that architecture
+  are removed, so what's there is always the latest build, never a leftover from an earlier build or app name. Other
+  architectures' folders stay.
+- **Update files go to `release-updates/`,** apart from the app. Later builds add to its feed, so it gathers every
+  architecture's build of a version.
 - **The build cache lives in `.cached/`,** hidden and Git-ignored, so the next build only recompiles what changed. At
   8 GB, `chain build` clears it after a successful build.
 - **Turn the cache off** with `"chain": { "cache": false }` in `package.json`. `.cached/` is then deleted after every
   build, and each build compiles everything from scratch, which takes several minutes.
 - **Ctrl+C stops everything,** including the compiler processes it started.
 - **Extra arguments pass through** to `tauri build`, for example a `--target` to build for a specific architecture.
+- **`--target macos-all` builds every Mac architecture:** universal, then Apple silicon and Intel, filling
+  `macos-universal/`, `macos-arm64/` and `macos-x64/`. The universal build compiles both architectures, so the other
+  two reuse its compiled dependencies and its frontend build, recompiling only your app's own code.
 
 ## Troubleshooting
 

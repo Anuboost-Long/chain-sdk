@@ -61,4 +61,5 @@ template.
 - **An app with no `.chain/baseline/` yet** (created before `update` existed) is handled on its first run: `update`
   records your current files as the starting point and changes nothing. Merges work from the next run on.
 - **Old layouts are migrated.** A native project in `released/`, `native/`, or `src-tauri/` is moved to `.chain/native/` first,
-  and its build cache to `.cached/`.
+  and its build cache to `.cached/`. A built app in `released/` moves to `release/`, its update feed to
+  `release-updates/`, and `.gitignore` follows. A flat `release/` moves into its architecture's folder.

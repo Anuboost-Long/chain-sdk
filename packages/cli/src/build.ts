@@ -10,7 +10,8 @@ import {
   keepsBuildCacheOrExit,
   prepareChainApp,
   nativeProjectDir,
-  releasedDir,
+  releaseDir,
+  releaseFolder,
   resolveTauriBin,
   taskkillPath,
   tauriEnv
@@ -28,28 +29,51 @@ import {
 
 const SHIPPED_EXTENSIONS = new Set([".app", ".dmg", ".msi", ".exe", ".deb", ".rpm", ".AppImage"]);
 
-/** Replaces released/'s contents with this build's app and installers, out
- * of Tauri's bundle folders in Cargo's `target`. Keeps released/updates,
- * whose feed collects each architecture's build of a version. Returns
- * what was copied. */
-export function collectReleased(cwd: string, target: string, args: string[]): string[] {
+/** Tauri's bundle folder in Cargo's `target` for this build's target and profile. */
+function bundleDir(target: string, args: string[]): string {
   const { triple } = updateArch(args);
   const profile = args.includes("--debug") ? "debug" : "release";
-  const bundle = path.join(target, ...(triple ? [triple] : []), profile, "bundle");
-  const released = releasedDir(cwd);
-  fs.mkdirSync(released, { recursive: true });
-  for (const entry of fs.readdirSync(released)) {
-    if (entry !== "updates") fs.rmSync(path.join(released, entry), { recursive: true, force: true });
-  }
+  return path.join(target, ...(triple ? [triple] : []), profile, "bundle");
+}
+
+/** Empties Tauri's bundle folder before a build. Tauri never does, so a
+ * bundle from an earlier build or app name would otherwise ship again. */
+export function clearBundles(target: string, args: string[]): void {
+  fs.rmSync(bundleDir(target, args), { recursive: true, force: true });
+}
+
+/** `--target macos-all`: every Mac build, universal first so the thin ones
+ * reuse the two architectures it compiled, and their feed entries replace
+ * its larger archive. */
+const MAC_TARGETS = ["universal-apple-darwin", "aarch64-apple-darwin", "x86_64-apple-darwin"];
+
+/** The args of each Tauri build `args` asks for — one, unless `--target macos-all`. */
+export function targetRuns(args: string[]): string[][] {
+  const index = args.indexOf("--target");
+  if (index === -1 || args[index + 1] !== "macos-all") return [args];
+  return MAC_TARGETS.map((triple) => args.map((arg, at) => (at === index + 1 ? triple : arg)));
+}
+
+/** Replaces this build's folder in release/ (see releaseFolder) with its app
+ * and installers, out of Tauri's bundle folder, leaving other architectures'
+ * folders. On Windows that's the installers alone: the bare `.exe` is no
+ * `.app` counterpart, as only they set up WebView2. Returns what was copied,
+ * relative to release/. */
+export function collectRelease(cwd: string, target: string, args: string[]): string[] {
+  const bundle = bundleDir(target, args);
+  const folder = releaseFolder(updateArch(args).triple);
+  const release = path.join(releaseDir(cwd), folder);
+  fs.rmSync(release, { recursive: true, force: true });
+  fs.mkdirSync(release, { recursive: true });
   const kinds = fs.existsSync(bundle) ? fs.readdirSync(bundle).map((kind) => path.join(bundle, kind)) : [];
   const shipped = kinds
     .filter((kind) => fs.statSync(kind).isDirectory())
     .flatMap((kind) => fs.readdirSync(kind).map((entry) => path.join(kind, entry)))
     .filter((file) => SHIPPED_EXTENSIONS.has(path.extname(file)));
   for (const file of shipped) {
-    fs.cpSync(file, path.join(released, path.basename(file)), { recursive: true, verbatimSymlinks: true });
+    fs.cpSync(file, path.join(release, path.basename(file)), { recursive: true, verbatimSymlinks: true });
   }
-  return shipped.map((file) => path.basename(file));
+  return shipped.map((file) => path.join(folder, path.basename(file)));
 }
 
 export async function build(args: string[]): Promise<void> {
@@ -76,63 +100,80 @@ export async function build(args: string[]): Promise<void> {
   // A developer's own CARGO_TARGET_DIR wins, and Chain never deletes it.
   const ownCache = !process.env.CARGO_TARGET_DIR;
   const target = process.env.CARGO_TARGET_DIR || buildCacheDir(cwd);
-  const state = freshState();
-  const child = spawn(tauriBin, ["build", ...permissionArgs, ...updaterArgs, ...featureArgs, ...args], {
-    cwd,
-    env: { CARGO_TARGET_DIR: target, ...tauriEnv(cwd), ...signingEnv },
-    stdio: ["ignore", "pipe", "pipe"],
-    // Leader of its own process group, so an aborted build (Ctrl+C) can
-    // kill the whole cargo/rustc tree, not just this one pid — same
-    // reasoning as chain dev's restart handling.
-    detached: process.platform !== "win32"
-  });
-
-  function handleChunk(chunk: Buffer): void {
-    for (const rawLine of chunk.toString("utf8").split(/\r?\n/)) {
-      processLine(rawLine, state, color);
-    }
-  }
-  child.stdout.on("data", handleChunk);
-  child.stderr.on("data", handleChunk);
+  let child: ReturnType<typeof spawn> | undefined;
 
   function killTree(signal: NodeJS.Signals): void {
-    const pid = child.pid;
+    const pid = child?.pid;
     if (pid === undefined) return;
     if (process.platform === "win32") {
       try {
         execFileSync(taskkillPath(), ["/pid", String(pid), "/T", "/F"]);
       } catch {
-        child.kill();
+        child?.kill();
       }
       return;
     }
     try {
       process.kill(-pid, signal);
     } catch {
-      child.kill(signal);
+      child?.kill(signal);
     }
   }
 
   process.on("SIGINT", () => killTree("SIGTERM"));
   process.on("SIGTERM", () => killTree("SIGTERM"));
 
-  const code: number = await new Promise((resolve) => child.on("exit", (c) => resolve(c ?? 1)));
-  if (code === 0 && updates) {
-    try {
-      const written = writeUpdateFiles(cwd, target, updates, args, notes);
-      console.log(`\n${color(ansi.bold, "Update files")} (upload side by side, at the feed's address):`);
-      for (const file of written) console.log(`  ${file}`);
-    } catch (error) {
-      console.error(`\nError: the app built, but its update files couldn't be written: ${(error as Error).message}`);
-      process.exit(1);
+  const runs = targetRuns(args);
+  const written: string[] = [];
+  const shipped: string[] = [];
+  let code = 0;
+  for (const [index, runArgs] of runs.entries()) {
+    if (runs.length > 1) console.log(color(ansi.bold, `${index > 0 ? "\n" : ""}→ ${updateArch(runArgs).triple}`));
+    // The frontend is the same for every target: built once, by the first.
+    const frontendArgs = index > 0 ? ["--config", JSON.stringify({ build: { beforeBuildCommand: null } })] : [];
+    clearBundles(target, runArgs);
+    const state = freshState();
+    const run = spawn(tauriBin, ["build", ...permissionArgs, ...updaterArgs, ...frontendArgs, ...featureArgs, ...runArgs], {
+      cwd,
+      env: { CARGO_TARGET_DIR: target, ...tauriEnv(cwd), ...signingEnv },
+      stdio: ["ignore", "pipe", "pipe"],
+      // Leader of its own process group, so an aborted build (Ctrl+C) can
+      // kill the whole cargo/rustc tree, not just this one pid — same
+      // reasoning as chain dev's restart handling.
+      detached: process.platform !== "win32"
+    });
+    child = run;
+
+    function handleChunk(chunk: Buffer): void {
+      for (const rawLine of chunk.toString("utf8").split(/\r?\n/)) {
+        processLine(rawLine, state, color);
+      }
     }
+    run.stdout.on("data", handleChunk);
+    run.stderr.on("data", handleChunk);
+
+    code = await new Promise((resolve) => run.on("exit", (c) => resolve(c ?? 1)));
+    if (code !== 0) {
+      printFailureSummary("Build", code, state, color);
+      break;
+    }
+    if (updates) {
+      try {
+        written.push(...writeUpdateFiles(cwd, target, updates, runArgs, notes));
+      } catch (error) {
+        console.error(`\nError: the app built, but its update files couldn't be written: ${(error as Error).message}`);
+        process.exit(1);
+      }
+    }
+    shipped.push(...collectRelease(cwd, target, runArgs));
+  }
+  if (code === 0 && written.length > 0) {
+    console.log(`\n${color(ansi.bold, "Update files")} (upload side by side, at the feed's address):`);
+    for (const file of new Set(written)) console.log(`  ${path.relative(cwd, file)}`);
   }
   if (code === 0) {
-    const shipped = collectReleased(cwd, target, args);
     console.log(`\n${color(ansi.green, "● Build finished")}`);
-    for (const file of shipped) console.log(`  released/${file}`);
-  } else {
-    printFailureSummary("Build", code, state, color);
+    for (const file of shipped) console.log(`  release/${file}`);
   }
   if (ownCache && !keepCache) {
     fs.rmSync(target, { recursive: true, force: true });

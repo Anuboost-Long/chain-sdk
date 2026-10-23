@@ -37,7 +37,7 @@ Every Chain app's next `chain dev` recompiles its dependencies once.
 
 ## Behavior
 
-- **Only build caches are removed.** Your source, the built app in `released/`, and app data are never touched.
+- **Only build caches are removed.** Your source, the built app in `release/`, and app data are never touched.
 - **Managed caches clear automatically at 8 GB.** `chain dev` clears the shared cache before starting and `chain build`
   clears the release cache after a successful build. Custom `CARGO_TARGET_DIR` locations are never auto-cleaned.
 - **`chain clean` runs inside an app; `--all` runs anywhere.**

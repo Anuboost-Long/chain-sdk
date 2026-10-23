@@ -12,8 +12,60 @@ export function nativeProjectDir(cwd: string): string {
 }
 
 /** Where `chain build` puts what the developer ships: the app and its installers. */
-export function releasedDir(cwd: string): string {
-  return path.join(cwd, "released");
+export function releaseDir(cwd: string): string {
+  return path.join(cwd, "release");
+}
+
+const OS_NAMES: [RegExp, string][] = [[/darwin/, "macos"], [/windows|win32/, "windows"], [/linux/, "linux"]];
+const ARCH_NAMES: [RegExp, string][] = [
+  [/^universal/, "universal"],
+  [/^(?:aarch64|arm64)/, "arm64"],
+  [/^(?:x86_64|x64|amd64)/, "x64"],
+  [/^(?:i686|ia32|x86)/, "x86"]
+];
+
+/** release/'s folder for a Rust target triple, or this machine's without
+ * one: `<os>-<arch>`, e.g. `macos-arm64`, `macos-universal`, `windows-x64`. */
+export function releaseFolder(triple: string | undefined): string {
+  const platform = triple ?? `${process.arch}-${process.platform}`;
+  const os = OS_NAMES.find(([pattern]) => pattern.test(platform))?.[1] ?? process.platform;
+  const arch = ARCH_NAMES.find(([pattern]) => pattern.test(platform))?.[1] ?? process.arch;
+  return `${os}-${arch}`;
+}
+
+const INSTALLER_PLATFORMS: Record<string, string> = {
+  ".dmg": "darwin",
+  ".msi": "windows",
+  ".exe": "windows",
+  ".deb": "linux",
+  ".rpm": "linux",
+  ".AppImage": "linux"
+};
+
+/** Moves a flat release/ (one build, from before it was split by
+ * architecture) into the folder its installers' names say. Returns that
+ * folder, or undefined when there was nothing to move. */
+export function splitFlatRelease(cwd: string): string | undefined {
+  const release = releaseDir(cwd);
+  if (!fs.existsSync(release)) return undefined;
+  const flat = fs.readdirSync(release).filter((entry) => !/^(?:macos|windows|linux)-/.test(entry));
+  if (flat.length === 0) return undefined;
+  const triples = flat.map((entry) => {
+    const arch = /[_.](universal|aarch64|arm64|x86_64|x64|amd64|i686|x86)(?=[._-])/.exec(entry)?.[1];
+    const platform = INSTALLER_PLATFORMS[path.extname(entry)];
+    return arch && platform ? `${arch}-${platform}` : undefined;
+  });
+  const folder = releaseFolder(triples.find(Boolean));
+  fs.mkdirSync(path.join(release, folder), { recursive: true });
+  for (const entry of flat) fs.renameSync(path.join(release, entry), path.join(release, folder, entry));
+  return folder;
+}
+
+/** Where `chain build` writes the update feed and its archives, kept apart
+ * from the app. Not in `.cached`: the feed gathers every architecture's
+ * build of a version, so it must outlive a cleared cache. */
+export function updateFilesDir(cwd: string): string {
+  return path.join(cwd, "release-updates");
 }
 
 /** `chain build`'s Cargo target dir, unless package.json says `"chain": { "cache": false }`. */
@@ -105,6 +157,18 @@ export function prepareChainApp(cwd: string): void {
     fs.renameSync(oldCache, cache);
     console.log("  move     .chain/native/target -> .cached");
   }
+  const oldRelease = path.join(cwd, "released");
+  if (fs.existsSync(oldRelease) && !fs.existsSync(releaseDir(cwd))) {
+    const oldUpdates = path.join(oldRelease, "updates");
+    if (fs.existsSync(oldUpdates) && !fs.existsSync(updateFilesDir(cwd))) {
+      fs.renameSync(oldUpdates, updateFilesDir(cwd));
+      console.log("  move     released/updates -> release-updates");
+    }
+    fs.renameSync(oldRelease, releaseDir(cwd));
+    console.log("  move     released -> release");
+  }
+  const split = splitFlatRelease(cwd);
+  if (split) console.log(`  move     release/* -> release/${split}`);
   const dropped = dropRelocatedBuildScriptRuns(cache);
   if (dropped > 0) console.log(`  clean    ${dropped} build script results left from before the build cache moved`);
   const written = generateNativeProject(cwd);
