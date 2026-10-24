@@ -25,7 +25,8 @@ This is the scaffold produced by `chain init`:
   chain-sdk's templates plus this app's `package.json`, every time. A
   deleted, stale or broken `.chain/native` comes back on the next run;
   edits there are overwritten. Native settings live in `package.json`
-  `"chain"` (`window`, `permissions`, `readOnlyFolders`, `updates`, ...),
+  `"chain"` (`window`, `permissions`, `readOnlyFolders`, `updates`,
+  `capabilities`, ...),
   and the app's identity in `"chain.app"`: `name` and `identifier` —
   **never change `identifier`**, it decides where users' data is. The
   version is `package.json`'s own. Only `.chain/native/Cargo.lock` is

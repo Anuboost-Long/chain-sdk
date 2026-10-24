@@ -85,15 +85,16 @@ function relativeTo(from: string, to: string): string {
 }
 
 /** chain-core from the same place @chain/sdk comes from: a linked checkout's
- * crates/core, else the git revision this CLI was published with. */
+ * crates/core, else the git revision this CLI was published with. Without its
+ * default features, which the app crate's own features turn on one by one. */
 export function chainCoreDependency(cwd: string): string {
   const pkg = readPackageJson(cwd);
   const sdk = pkg.dependencies?.["@chain/sdk"];
   if (sdk?.startsWith("file:")) {
     const checkout = path.resolve(cwd, sdk.slice("file:".length), "../..");
-    return `chain-core = { path = "${relativeTo(nativeProjectDir(cwd), path.join(checkout, "crates/core"))}" }`;
+    return `chain-core = { path = "${relativeTo(nativeProjectDir(cwd), path.join(checkout, "crates/core"))}", default-features = false }`;
   }
-  return `chain-core = { git = "${CHAIN_CORE_GIT_URL}", rev = "${CHAIN_CORE_REV}" }`;
+  return `chain-core = { git = "${CHAIN_CORE_GIT_URL}", rev = "${CHAIN_CORE_REV}", default-features = false }`;
 }
 
 // The `files` capability's folder — `dir.join("files")` in templates/lib.rs.

@@ -4,7 +4,9 @@
 
 An app that sets `"chain": { "gpl": true }` in its package.json gets
 chain-core built with the `tts` feature (`packages/cli/src/features.ts`
-adds `--features chain-core/tts` to `tauri dev`/`build`). That makes
+adds `--features chain-core/tts` to `tauri dev`, and to `tauri build`
+when the app calls `desktop.tts` — see "Only the capabilities the app
+calls" in `agent-docs/framework/command/README.md`). That makes
 `crates/core/build.rs` link sherpa-onnx's TTS-enabled static archive
 (plus espeak-ng, piper_phonemize, ucd) instead of the no-TTS one, and
 compiles the real engine in `crates/core/src/sherpa/tts.rs`.

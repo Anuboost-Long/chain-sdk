@@ -28,6 +28,16 @@ serde_json = "1"
 # Only `chain dev` passes --features chain-dev-inspector; `chain build`
 # never does, so a release binary contains none of dev_inspector.rs.
 chain-dev-inspector = []
+# The capabilities with native weight of their own. `chain dev` turns all
+# of them on; `chain build` only the ones the app calls, or the ones
+# package.json "chain.capabilities" lists — see chain-sdk's
+# agent-docs/framework/command/README.md.
+speech = ["chain-core/speech"]
+tts = ["chain-core/speech"]
+embeddings = ["chain-core/embeddings"]
+audio-recorder = ["chain-core/audio-recorder"]
+vision = ["chain-core/vision"]
+share = ["chain-core/share"]
 
 [profile.release]
 codegen-units = 1

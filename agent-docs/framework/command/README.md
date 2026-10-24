@@ -448,8 +448,44 @@ is what keeps macOS permissions across updates.
 `--features chain-core/tts` (`src/features.ts`), which links sherpa-onnx's
 TTS build including espeak-ng (GPL-3.0) and turns on `desktop.tts`. The
 app's releases then carry GPL-3.0 obligations. Absent or `false`: no GPL
-code. Any other value fails the run. See
+code. Any other value fails the run. `chain build` adds it only when the
+build includes `desktop.tts` (next section). See
 `agent-docs/capabilities/models/research/LICENSING.md`.
+
+### Only the capabilities the app calls — `package.json` "chain.capabilities"
+
+Six capabilities carry native weight of their own: `speech` (sherpa-onnx,
+the Swift SpeechAnalyzer bridge, symphonia + opus-decoder, Apple's Speech
+framework), `tts` (speech's engine plus the GPL voices), `embeddings`
+(sherpa-onnx's ONNX Runtime, tokenizers), `audioRecorder` (SpeexDSP, the
+Swift Core Audio recorder), `vision` (Vision/ImageIO bindings and bridge)
+and `share` (its Swift bridge). Each is a chain-core Cargo feature (all
+on by default, for chain-core's own tests and the playground) and a
+feature of the generated app crate (`templates/native/Cargo.toml`), and
+the template `lib.rs` registers its commands only with that feature.
+sherpa-onnx is linked only with `speech` or `embeddings`. Every other
+capability is always compiled: none of them adds a library worth gating.
+
+- `chain build` compiles in the ones `src/` calls as `desktop.<name>`
+  (any `.ts`/`.tsx`/`.js`/`.jsx`/`.vue`/`.svelte` file, `node_modules` and
+  dot folders skipped — `src/features.ts`), and prints what it leaves out.
+- `"chain": { "capabilities": ["speech", "share"] }` replaces detection
+  with exactly that list — for a call detection can't see (another
+  package, a computed name), or to leave out a false hit. `[]` leaves all
+  six out; an unknown name fails the run.
+- `chain dev` compiles all six, so every app shares one dev build cache.
+  A call that works in dev but isn't detected only fails in the release
+  build — list it in `chain.capabilities`.
+- Calling a left-out capability rejects `UNSUPPORTED` naming it and how
+  to include it: Tauri rejects the unregistered command with `Command x
+  not found`, and `packages/sdk/src/native.ts` turns that into the
+  message each capability's wrapper already maps.
+
+Measured on Lazify (request 29), a cold single-arch release build: 392 →
+323 crates, 203 s → 168 s, `Lazify.app` 35 MB → 14 MB.
+
+Nothing in the app changes: `.chain/native` is regenerated on every
+build, so no `chain update` is needed.
 
 ### macOS 12 minimum and the app `build.rs`
 
@@ -1041,6 +1077,13 @@ build`): the engine against real SQLite. Add a case here for any new
   completion, no restart/quit keys), but still process-group-kills on
   `SIGINT`/`SIGTERM` (`killTree()`) so an aborted build doesn't leave
   orphaned `rustc`/`cargo` processes.
+- `packages/cli/src/features.ts` — the Cargo features `chain dev`/`chain
+  build` pass: `chain.gpl`, and which optional capabilities a release
+  build compiles in (detection over `src/`, `chain.capabilities`). The
+  same six names gate `crates/core` (`Cargo.toml`, `lib.rs`, `build.rs`),
+  `templates/native/Cargo.toml` and `templates/lib.rs`, and
+  `packages/sdk/src/native.ts` maps their command prefixes for the
+  left-out error — a new heavy capability goes in all of them.
 - `packages/cli/src/inspect.ts` — `chain inspect`: waits for the info file,
   connects, and runs a serialized `for await...of` REPL over the readline
   interface (plain `repl.on("line", async ...)` would race ahead of a

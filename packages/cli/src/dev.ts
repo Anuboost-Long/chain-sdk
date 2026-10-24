@@ -5,7 +5,7 @@ import type { Readable } from "node:stream";
 
 import { pruneLargeCache } from "./clean.js";
 import { DEFAULT_DEV_PORT, devPortConfig, freeDevPort, readBeforeDevCommand } from "./devPort.js";
-import { chainCoreFeaturesOrExit } from "./features.js";
+import { ALL_CAPABILITY_FEATURES, chainCoreFeaturesOrExit } from "./features.js";
 import {
   ansi,
   freshState,
@@ -152,8 +152,9 @@ export async function dev(args: string[]): Promise<void> {
     const portArgs = await devPortArgs();
     // --features chain-dev-inspector powers `chain inspect` and
     // chain-core/dev-trace its --trace — chain build passes neither, so
-    // they never ship in a release binary.
-    const features = ["chain-dev-inspector", "chain-core/dev-trace", ...chainCoreFeaturesOrExit(cwd)].join(",");
+    // they never ship in a release binary. Every capability is compiled in,
+    // unlike chain build, so all apps share one dev build cache.
+    const features = ["chain-dev-inspector", "chain-core/dev-trace", ...ALL_CAPABILITY_FEATURES, ...chainCoreFeaturesOrExit(cwd)].join(",");
     child = spawn(tauriBin, ["dev", "--features", features, ...portArgs, ...args], {
       cwd,
       // A developer's own CARGO_TARGET_DIR still wins.

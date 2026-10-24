@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { pruneLargeCache } from "./clean.js";
-import { chainCoreFeaturesOrExit } from "./features.js";
+import { buildFeaturesOrExit } from "./features.js";
 import { ansi, freshState, makeColor, printFailureSummary, processLine } from "./nativeOutput.js";
 import {
   buildCacheDir,
@@ -94,7 +94,7 @@ export async function build(args: string[]): Promise<void> {
   const signingEnv = updates ? signingEnvOrExit() : {};
   const updaterArgs = [...(updates ? updaterBuildConfig(updates) : []), ...signingIdentityConfig()];
   const permissionArgs = buildPermissionArgs(syncPermissionsOrExit(cwd));
-  const features = chainCoreFeaturesOrExit(cwd);
+  const { features, leftOut } = buildFeaturesOrExit(cwd);
   const featureArgs = features.length > 0 ? ["--features", features.join(",")] : [];
   const keepCache = keepsBuildCacheOrExit(cwd);
   // A developer's own CARGO_TARGET_DIR wins, and Chain never deletes it.
@@ -122,6 +122,8 @@ export async function build(args: string[]): Promise<void> {
 
   process.on("SIGINT", () => killTree("SIGTERM"));
   process.on("SIGTERM", () => killTree("SIGTERM"));
+
+  if (leftOut) console.log(color(ansi.gray, leftOut) + "\n");
 
   const runs = targetRuns(args);
   const written: string[] = [];

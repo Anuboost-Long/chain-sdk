@@ -106,6 +106,7 @@ fn release_abandoned_work(webview: &tauri::Webview, payload: &tauri::webview::Pa
     }
     rollback_abandoned_transaction(webview, payload);
     if payload.event() == tauri::webview::PageLoadEvent::Started {
+        #[cfg(feature = "audio-recorder")]
         chain_core::audio_recorder::cancel();
         folders::release_page(webview);
         browser_view::release_page(webview);
@@ -290,6 +291,7 @@ async fn files_pick(
 // as soon as show() resolves; the folder goes on cancel, else a day later
 // (a service like Copy holds only its URL). See
 // agent-docs/capabilities/share/CONTRACT.md.
+#[cfg(feature = "share")]
 fn to_share_command_error(e: chain_core::share::ShareError) -> String {
     use chain_core::share::ShareError::*;
     match e {
@@ -301,11 +303,13 @@ fn to_share_command_error(e: chain_core::share::ShareError) -> String {
     }
 }
 
+#[cfg(feature = "share")]
 #[tauri::command]
 fn share_availability() -> chain_core::share::Availability {
     chain_core::share::availability()
 }
 
+#[cfg(feature = "share")]
 #[tauri::command]
 async fn share_show(
     app: tauri::AppHandle,
@@ -950,6 +954,7 @@ async fn packages_remove(
 // Real only when chain-core is built with its `tts` feature — apps opt in
 // with package.json "chain": { "gpl": true }, since it links espeak-ng
 // (GPL-3.0). Otherwise both commands reject UNSUPPORTED.
+#[cfg(feature = "tts")]
 fn to_tts_command_error(e: chain_core::sherpa::tts::TtsError) -> String {
     use chain_core::sherpa::tts::TtsError::*;
     match e {
@@ -961,6 +966,7 @@ fn to_tts_command_error(e: chain_core::sherpa::tts::TtsError) -> String {
     }
 }
 
+#[cfg(feature = "tts")]
 fn resolve_voice(
     models: &chain_core::models::Models,
     model_id: &str,
@@ -975,6 +981,7 @@ fn resolve_voice(
     Ok(config)
 }
 
+#[cfg(feature = "tts")]
 #[tauri::command]
 async fn tts_voices(
     app: tauri::AppHandle,
@@ -991,6 +998,7 @@ async fn tts_voices(
 
 // Writes the WAV through the files capability and returns its reference,
 // so the app plays it with files.url() and deletes it like any other file.
+#[cfg(feature = "tts")]
 #[tauri::command]
 async fn tts_synthesize(
     app: tauri::AppHandle,
@@ -1012,12 +1020,14 @@ async fn tts_synthesize(
     with_files(&app, &files_state, |files| files.write(&wav, Some("wav")))
 }
 
+#[cfg(feature = "tts")]
 #[derive(Clone, serde::Serialize)]
 struct TtsProgressPayload {
     id: String,
     fraction: f64,
 }
 
+#[cfg(feature = "tts")]
 #[derive(serde::Serialize)]
 struct CompiledAudio {
     file: String,
@@ -1028,6 +1038,7 @@ struct CompiledAudio {
 // Encodes into a temp file and only moves it into files on success, so a
 // cancelled or failed compile leaves nothing behind. Progress goes out as
 // `chain://tts-progress` tagged with the caller's `id`, like speech's.
+#[cfg(feature = "tts")]
 #[tauri::command]
 async fn tts_compile(
     app: tauri::AppHandle,
@@ -1069,17 +1080,20 @@ async fn tts_compile(
     Ok(CompiledAudio { file, duration: compiled.duration, segments: compiled.segments })
 }
 
+#[cfg(feature = "tts")]
 #[tauri::command]
 fn tts_cancel() {
     chain_core::sherpa::tts::cancel_compile();
 }
 
+#[cfg(feature = "tts")]
 #[tauri::command]
 fn tts_set_idle_unload(ms: u64) -> Result<(), String> {
     chain_core::sherpa::tts::set_idle_unload(ms).map_err(to_tts_command_error)
 }
 
 // Waits for a synthesize call in progress to finish, so not on the main thread.
+#[cfg(feature = "tts")]
 #[tauri::command]
 async fn tts_unload() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(chain_core::sherpa::tts::unload)
@@ -1092,6 +1106,7 @@ async fn tts_unload() -> Result<(), String> {
 // chain-sdk). Vectors go back as one raw buffer (chain_core::embeddings::
 // Embedded::to_bytes), never a JSON number array; the caller's `id` lets
 // embeddings_cancel stop that call alone.
+#[cfg(feature = "embeddings")]
 fn to_embeddings_command_error(e: chain_core::embeddings::EmbeddingsError) -> String {
     use chain_core::embeddings::EmbeddingsError::*;
     match e {
@@ -1104,6 +1119,7 @@ fn to_embeddings_command_error(e: chain_core::embeddings::EmbeddingsError) -> St
     }
 }
 
+#[cfg(feature = "embeddings")]
 fn resolve_embedding_model(
     app: &tauri::AppHandle,
     state: &ModelsState,
@@ -1117,11 +1133,13 @@ fn resolve_embedding_model(
     Ok(config)
 }
 
+#[cfg(feature = "embeddings")]
 #[tauri::command]
 fn embeddings_availability() -> chain_core::embeddings::Availability {
     chain_core::embeddings::availability()
 }
 
+#[cfg(feature = "embeddings")]
 #[tauri::command]
 async fn embeddings_embed(
     app: tauri::AppHandle,
@@ -1141,6 +1159,7 @@ async fn embeddings_embed(
         .map_err(to_embeddings_command_error)
 }
 
+#[cfg(feature = "embeddings")]
 #[tauri::command]
 async fn embeddings_count_tokens(
     app: tauri::AppHandle,
@@ -1162,12 +1181,14 @@ async fn embeddings_count_tokens(
         .map_err(to_embeddings_command_error)
 }
 
+#[cfg(feature = "embeddings")]
 #[tauri::command]
 fn embeddings_cancel(id: String) {
     chain_core::embeddings::cancel(&id);
 }
 
 // Waits for the batch in progress, so not on the main thread.
+#[cfg(feature = "embeddings")]
 #[tauri::command]
 async fn embeddings_unload() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(chain_core::embeddings::unload).await.map_err(|e| e.to_string())
@@ -1176,6 +1197,7 @@ async fn embeddings_unload() -> Result<(), String> {
 // Bridges the audio-recorder capability contract (capabilities/audio-recorder
 // in chain-sdk). Levels go out as `chain://audio-recorder-level` tagged
 // with the caller's `id`; the finished temp file moves into files on stop.
+#[cfg(feature = "audio-recorder")]
 fn to_audio_recorder_command_error(e: chain_core::audio_recorder::RecorderError) -> String {
     use chain_core::audio_recorder::RecorderError::*;
     match e {
@@ -1186,18 +1208,21 @@ fn to_audio_recorder_command_error(e: chain_core::audio_recorder::RecorderError)
     }
 }
 
+#[cfg(feature = "audio-recorder")]
 #[derive(Clone, serde::Serialize)]
 struct AudioRecorderLevelPayload {
     id: String,
     level: f32,
 }
 
+#[cfg(feature = "audio-recorder")]
 #[derive(Clone, serde::Serialize)]
 struct AudioRecorderMicrophonePayload {
     id: String,
     change: chain_core::audio_recorder::MicrophoneChange,
 }
 
+#[cfg(feature = "audio-recorder")]
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FinishedRecording {
@@ -1206,11 +1231,13 @@ struct FinishedRecording {
     duration_ms: u64,
 }
 
+#[cfg(feature = "audio-recorder")]
 #[tauri::command]
 async fn audio_recorder_availability() -> Result<chain_core::audio_recorder::Availability, String> {
     tauri::async_runtime::spawn_blocking(chain_core::audio_recorder::availability).await.map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "audio-recorder")]
 #[tauri::command]
 async fn audio_recorder_microphones() -> Result<Vec<chain_core::audio_recorder::Microphone>, String> {
     tauri::async_runtime::spawn_blocking(chain_core::audio_recorder::microphones).await.map_err(|e| e.to_string())
@@ -1219,6 +1246,7 @@ async fn audio_recorder_microphones() -> Result<Vec<chain_core::audio_recorder::
 // Blocks while the OS asks for permission, so not on the main thread.
 // Levels go out as `chain://audio-recorder-level`, microphone switches as
 // `chain://audio-recorder-microphone`, both tagged with the caller's `id`.
+#[cfg(feature = "audio-recorder")]
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn audio_recorder_start(
@@ -1254,16 +1282,19 @@ async fn audio_recorder_start(
     .map_err(to_audio_recorder_command_error)
 }
 
+#[cfg(feature = "audio-recorder")]
 #[tauri::command]
 fn audio_recorder_pause() -> Result<(), String> {
     chain_core::audio_recorder::pause().map_err(to_audio_recorder_command_error)
 }
 
+#[cfg(feature = "audio-recorder")]
 #[tauri::command]
 fn audio_recorder_resume() -> Result<(), String> {
     chain_core::audio_recorder::resume().map_err(to_audio_recorder_command_error)
 }
 
+#[cfg(feature = "audio-recorder")]
 #[tauri::command]
 async fn audio_recorder_stop(
     app: tauri::AppHandle,
@@ -1279,6 +1310,7 @@ async fn audio_recorder_stop(
     Ok(FinishedRecording { file, mime_type: "audio/mp4", duration_ms: finished.duration_ms })
 }
 
+#[cfg(feature = "audio-recorder")]
 #[tauri::command]
 async fn audio_recorder_cancel() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(chain_core::audio_recorder::cancel).await.map_err(|e| e.to_string())
@@ -1290,12 +1322,14 @@ async fn audio_recorder_cancel() -> Result<(), String> {
 // `chain://speech-progress` events tagged with the caller-supplied `id`,
 // same reasoning process_runner_run's ids use: the SDK listens before it
 // invokes. chain_core::speech allows one transcription at a time.
+#[cfg(feature = "speech")]
 #[derive(Clone, serde::Serialize)]
 struct SpeechProgressPayload {
     id: String,
     fraction: f64,
 }
 
+#[cfg(feature = "speech")]
 fn to_speech_command_error(e: chain_core::speech::SpeechError) -> String {
     use chain_core::speech::SpeechError::*;
     match e {
@@ -1310,6 +1344,7 @@ fn to_speech_command_error(e: chain_core::speech::SpeechError) -> String {
 
 // `engine` picks an installed sherpa-onnx model instead of the OS
 // recognizer; its file names are resolved inside the model here.
+#[cfg(feature = "speech")]
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SpeechEngine {
@@ -1318,6 +1353,7 @@ struct SpeechEngine {
     vad: SpeechVad,
 }
 
+#[cfg(feature = "speech")]
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SpeechVad {
@@ -1325,6 +1361,7 @@ struct SpeechVad {
     model: String,
 }
 
+#[cfg(feature = "speech")]
 fn resolve_engine(models: &chain_core::models::Models, engine: SpeechEngine) -> Result<chain_core::sherpa::Engine, String> {
     let mut asr = engine.config;
     for file in asr.files_mut() {
@@ -1334,6 +1371,7 @@ fn resolve_engine(models: &chain_core::models::Models, engine: SpeechEngine) -> 
     Ok(chain_core::sherpa::Engine { asr, vad_model })
 }
 
+#[cfg(feature = "speech")]
 #[tauri::command]
 async fn speech_transcribe(
     app: tauri::AppHandle,
@@ -1364,11 +1402,13 @@ async fn speech_transcribe(
     .map_err(to_speech_command_error)
 }
 
+#[cfg(feature = "speech")]
 #[tauri::command]
 fn speech_cancel() {
     chain_core::speech::cancel();
 }
 
+#[cfg(feature = "speech")]
 #[tauri::command]
 async fn speech_locales() -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(chain_core::speech::locales)
@@ -1382,12 +1422,14 @@ async fn speech_locales() -> Result<Vec<String>, String> {
 // array, which would turn a 10 MB photo into ~40 MB of text — with the
 // options JSON in a header. Recognition runs on a blocking thread so a
 // large image never stalls Tauri's async runtime.
+#[cfg(feature = "vision")]
 #[derive(serde::Deserialize, Default)]
 struct VisionOptions {
     languages: Option<Vec<String>>,
     accurate: Option<bool>,
 }
 
+#[cfg(feature = "vision")]
 fn to_vision_command_error(e: chain_core::vision::VisionError) -> String {
     use chain_core::vision::VisionError::*;
     match e {
@@ -1397,6 +1439,7 @@ fn to_vision_command_error(e: chain_core::vision::VisionError) -> String {
     }
 }
 
+#[cfg(feature = "vision")]
 #[tauri::command]
 async fn vision_recognize_text(
     request: tauri::ipc::Request<'_>,
@@ -1412,6 +1455,7 @@ async fn vision_recognize_text(
         .map_err(to_vision_command_error)
 }
 
+#[cfg(feature = "vision")]
 #[tauri::command]
 async fn vision_recognize_document(
     request: tauri::ipc::Request<'_>,
@@ -1424,6 +1468,7 @@ async fn vision_recognize_document(
         .map_err(to_vision_command_error)
 }
 
+#[cfg(feature = "vision")]
 fn vision_input(request: &tauri::ipc::Request<'_>) -> Result<(Vec<u8>, VisionOptions), String> {
     let tauri::ipc::InvokeBody::Raw(image) = request.body() else {
         return Err("INVALID_ARGUMENT: the image must be sent as raw bytes".to_string());
@@ -1435,6 +1480,7 @@ fn vision_input(request: &tauri::ipc::Request<'_>) -> Result<(Vec<u8>, VisionOpt
     Ok((image.clone(), options))
 }
 
+#[cfg(feature = "vision")]
 #[tauri::command]
 async fn vision_languages() -> Result<Vec<String>, String> {
     tauri::async_runtime::spawn_blocking(chain_core::vision::languages)
@@ -1538,7 +1584,9 @@ pub fn run() {
             folders::folders_delete,
             folders::folders_watch,
             folders::folders_unwatch,
+            #[cfg(feature = "share")]
             share_availability,
+            #[cfg(feature = "share")]
             share_show,
             http_request,
             http_request_bytes,
@@ -1567,11 +1615,17 @@ pub fn run() {
             terminal::terminal_resize,
             terminal::terminal_kill,
             terminal::terminal_remove,
+            #[cfg(feature = "vision")]
             vision_recognize_text,
+            #[cfg(feature = "vision")]
             vision_recognize_document,
+            #[cfg(feature = "vision")]
             vision_languages,
+            #[cfg(feature = "speech")]
             speech_transcribe,
+            #[cfg(feature = "speech")]
             speech_cancel,
+            #[cfg(feature = "speech")]
             speech_locales,
             models_install,
             models_cancel,
@@ -1582,23 +1636,41 @@ pub fn run() {
             packages_cancel,
             packages_list,
             packages_remove,
+            #[cfg(feature = "tts")]
             tts_voices,
+            #[cfg(feature = "tts")]
             tts_synthesize,
+            #[cfg(feature = "tts")]
             tts_compile,
+            #[cfg(feature = "tts")]
             tts_cancel,
+            #[cfg(feature = "tts")]
             tts_set_idle_unload,
+            #[cfg(feature = "tts")]
             tts_unload,
+            #[cfg(feature = "embeddings")]
             embeddings_availability,
+            #[cfg(feature = "embeddings")]
             embeddings_embed,
+            #[cfg(feature = "embeddings")]
             embeddings_count_tokens,
+            #[cfg(feature = "embeddings")]
             embeddings_cancel,
+            #[cfg(feature = "embeddings")]
             embeddings_unload,
+            #[cfg(feature = "audio-recorder")]
             audio_recorder_availability,
+            #[cfg(feature = "audio-recorder")]
             audio_recorder_microphones,
+            #[cfg(feature = "audio-recorder")]
             audio_recorder_start,
+            #[cfg(feature = "audio-recorder")]
             audio_recorder_pause,
+            #[cfg(feature = "audio-recorder")]
             audio_recorder_resume,
+            #[cfg(feature = "audio-recorder")]
             audio_recorder_stop,
+            #[cfg(feature = "audio-recorder")]
             audio_recorder_cancel,
             browser::browser_availability,
             browser::browser_open,

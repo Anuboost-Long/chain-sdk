@@ -40,7 +40,7 @@ test("a deleted native project comes back, and an unchanged one isn't rewritten"
   assert.equal(conf.version, "1.2.3");
   const cargo = fs.readFileSync(path.join(dir, ".chain/native/Cargo.toml"), "utf8");
   assert.match(cargo, /^name = "mneme"$/m);
-  assert.match(cargo, /chain-core = \{ path = "\.\.\/\.\.\/\.\.\/chain-sdk\/crates\/core" \}/);
+  assert.match(cargo, /chain-core = \{ path = "\.\.\/\.\.\/\.\.\/chain-sdk\/crates\/core", default-features = false \}/);
   assert.match(fs.readFileSync(path.join(dir, ".chain/native/src/main.rs"), "utf8"), /mneme_lib::run\(\)/);
   assert.deepEqual(quiet(() => generateNativeProject(dir)), []);
 });
