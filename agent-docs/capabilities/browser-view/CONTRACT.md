@@ -29,9 +29,11 @@ capability and is unaffected.
   the app calls `setBounds()` again, typically from a `ResizeObserver`.
   A width or height of 0 is allowed and shows nothing.
 - **Stacking.** A view is drawn **above** the app's page, never under
-  it: no app element (menu, popover, dialog) can show over a view. Hide
-  the view (`setVisible(id, false)`) or shrink it while something must
-  overlap it. Views created later are above earlier ones; keeping every
+  it: no app element (menu, popover, dialog) can show over a view,
+  except through a **cutout** (`setCutouts()`, below) — the way to keep
+  the page in sight around a small panel. Hide the view
+  (`setVisible(id, false)`) while something covers most of it, like a
+  full dialog. Views created later are above earlier ones; keeping every
   tab's view alive and showing only the current one is the intended
   pattern, and a hidden view keeps its page, history and scroll
   position.
@@ -159,6 +161,36 @@ Move/resize and hide/show, as above. Reject `NOT_FOUND` for an unknown
 or closed id and `INVALID_ARGUMENT` for bad bounds, or `setBounds()` on
 a floating view.
 
+### `setCutouts(id, cutouts)` — app panels over a view
+
+A cutout is a box where the view lets the app's own page through: the
+view draws nothing there and clicks, scrolling and the pointer there go
+to the app's page. So an app menu or popover (a toolbar panel, a
+right-click menu) drawn at that box shows over the view, while the
+view's page stays visible and live everywhere else — still playing,
+never resized, re-laid out or reloaded. Requested by Lazify (request
+27, `docs/chain-sdk-requests/27-app-menus-over-an-embedded-page.md` in
+lazify-chain).
+
+- `cutouts` replaces the view's previous ones; `[]` removes them all,
+  leaving the page exactly as it was. They're in the same coordinates
+  as `bounds` — the panel's own `getBoundingClientRect()` — and may
+  reach past the view; only the overlap counts. `radius` rounds their
+  corners (CSS pixels, default 0) to match a rounded panel; it's
+  capped at half the box's shorter side.
+- Chain doesn't follow the panel: the app calls `setCutouts()` again
+  when it moves, and with `[]` when it closes. They're kept, in page
+  coordinates, across `setBounds()` and while the view is hidden.
+- Under a cutout the app's page shows whatever it draws there, so a
+  panel's shadow or translucent background beyond its box shows the
+  app's page, not the site. Include a shadow in the box, or keep
+  panels opaque with a border instead.
+- The page in the view still gets keyboard input while it has focus;
+  a panel that takes typing focuses its own field.
+- Rejects `NOT_FOUND` for an unknown id and `INVALID_ARGUMENT` for a
+  floating view (nothing of the app is over it) or a box that isn't
+  finite, has a negative width or height, or a negative `radius`.
+
 ### `load(id, url)`, `back`, `forward`, `reload`, `stop`
 
 Navigation on the app's behalf; these are never held for `answer()`.
@@ -185,14 +217,14 @@ No polling.
 The view's page failed to load — `{ id, url, reason, description,
 nativeCode, nativeDomain }`. `reason` is one of:
 
-| `reason` | Meaning |
-| --- | --- |
-| `offline` | the computer isn't connected to a network |
-| `host-not-found` | the site's name doesn't resolve |
-| `unreachable` | the server didn't answer, refused, timed out or dropped the connection |
-| `insecure-connection` | the certificate or secure connection couldn't be trusted |
-| `blocked` | the OS refused the address (a restricted port, an insecure load policy) |
-| `other` | anything else |
+| `reason`              | Meaning                                                                 |
+| --------------------- | ----------------------------------------------------------------------- |
+| `offline`             | the computer isn't connected to a network                               |
+| `host-not-found`      | the site's name doesn't resolve                                         |
+| `unreachable`         | the server didn't answer, refused, timed out or dropped the connection  |
+| `insecure-connection` | the certificate or secure connection couldn't be trusted                |
+| `blocked`             | the OS refused the address (a restricted port, an insecure load policy) |
+| `other`               | anything else                                                           |
 
 Mapping a reason to a message is the app's. A load that was
 **interrupted rather than failed** — `stop()`, a newer navigation, a
@@ -276,7 +308,7 @@ On both `onNavigationRequest` and `onNewWindow`:
   arrives as an ordinary navigation request with `meta: true`, and the
   app's own policy decides what it means.
 - `inputAgeMs` — milliseconds since the last real click or key press
-  *inside this view* (null when none yet). Pointer movement and
+  _inside this view_ (null when none yet). Pointer movement and
   scrolling don't count, and a page can't fake it. It tells a click
   that opened something apart from a page redirecting itself on a timer
   with nobody touching it; the threshold is the app's.
@@ -320,7 +352,7 @@ declarative rules.
   each one grows the compiled list a lot. Lazify's 120,000-rule list
   with an `unlessTopUrl` on ~115,000 rules compiled to 150 MB and took
   72–110 s; the same intent as one closing rule — `{ urlFilter: ".*",
-  resourceType: ["document"], loadType: ["first-party"] }` →
+resourceType: ["document"], loadType: ["first-party"] }` →
   `ignore-previous-rules` ("never block the page's own document") —
   compiled to 50 MB in ≈25 s.
 - `action.type`: `block` (the request is never sent — a page's main
@@ -353,7 +385,7 @@ declarative rules.
   rules — split bigger sets into several lists.
 - Rejects `INVALID_ARGUMENT` for a bad session, an empty `id`, an empty
   list, or a rule outside the subset — named by its index (`rule 41:
-  …`), unsupported `|` and `{…}` included. A pattern the engine itself
+…`), unsupported `|` and `{…}` included. A pattern the engine itself
   refuses rejects with the engine's reason ("Invalid or unsupported
   regular expression"), which doesn't say which rule.
 - **No notice when a rule blocks something** — the engine only says so
@@ -417,12 +449,12 @@ after the call isn't included. Rejects `NOT_FOUND` for an unknown view.
 
 ## Errors
 
-| Code | When |
-| --- | --- |
-| `UNSUPPORTED` | not available here |
+| Code               | When                                                         |
+| ------------------ | ------------------------------------------------------------ |
+| `UNSUPPORTED`      | not available here                                           |
 | `INVALID_ARGUMENT` | an address a view may not show, a bad session name or bounds |
-| `NOT_FOUND` | an id that doesn't exist or is closed |
-| `NATIVE_FAILURE` | anything else |
+| `NOT_FOUND`        | an id that doesn't exist or is closed                        |
+| `NATIVE_FAILURE`   | anything else                                                |
 
 ## Non-goals
 
@@ -438,8 +470,10 @@ after the call isn't included. Rejects `NOT_FOUND` for an unknown view.
 - Keeping `window.opener` for windows a page opens (see above).
 - A raw swipe-gesture stream for an app-drawn indicator: the engine's
   own swipe (`swipeNavigation`) gives the gesture and its animation.
-- The app's page drawing over a view, or a view following an element
-  by itself.
+- The app's page drawing over a view anywhere but its cutouts, a
+  view following an element by itself, and still images of a view's
+  page (a cutout keeps the page live, which is what the snapshot would
+  have stood in for).
 - A separate browser window with a toolbar (that's `desktop.browser`),
   window placement or a toolbar for floating views, devtools,
   find-in-page, printing, zoom of a view's page.

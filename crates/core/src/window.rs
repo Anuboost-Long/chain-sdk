@@ -110,7 +110,7 @@ impl ShowWhen {
 }
 
 /// package.json's keys that only apply at startup, so setOptions() refuses them.
-const STARTUP_KEYS: [&str; 6] = ["showWhen", "showTimeout", "size", "minSize", "title", "tabFocus"];
+const STARTUP_KEYS: [&str; 7] = ["showWhen", "showTimeout", "size", "minSize", "title", "tabFocus", "frameRate"];
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,6 +121,7 @@ struct StartupKeys {
     min_size: Option<Size>,
     title: Option<String>,
     tab_focus: Option<TabFocus>,
+    frame_rate: Option<FrameRate>,
 }
 
 fn startup_keys(text: &str) -> Result<StartupKeys, InvalidOptions> {
@@ -145,14 +146,25 @@ pub enum TabFocus {
     System,
 }
 
-/// How the window opens: `size`, `minSize`, `title` and `tabFocus` from
-/// package.json. None = the native project's own.
+/// `FrameRate` in contract.ts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum FrameRate {
+    #[serde(rename = "display")]
+    Display,
+    #[default]
+    #[serde(rename = "60fps")]
+    Sixty,
+}
+
+/// How the window opens: `size`, `minSize`, `title`, `tabFocus` and
+/// `frameRate` from package.json. None = the native project's own.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Launch {
     pub size: Option<Size>,
     pub min_size: Option<Size>,
     pub title: Option<String>,
     pub tab_focus: TabFocus,
+    pub frame_rate: FrameRate,
 }
 
 impl Launch {
@@ -175,7 +187,13 @@ impl Launch {
                 ))));
             }
         }
-        Ok(Self { size: keys.size, min_size: keys.min_size, title: keys.title, tab_focus: keys.tab_focus.unwrap_or_default() })
+        Ok(Self {
+            size: keys.size,
+            min_size: keys.min_size,
+            title: keys.title,
+            tab_focus: keys.tab_focus.unwrap_or_default(),
+            frame_rate: keys.frame_rate.unwrap_or_default(),
+        })
     }
 }
 
@@ -486,6 +504,7 @@ pub struct Availability {
     title_bar_insets: bool,
     full_screen: bool,
     show_when: ShowWhenModes,
+    display_frame_rate: bool,
 }
 
 pub fn availability() -> Availability {
@@ -513,20 +532,29 @@ pub fn availability() -> Availability {
             first_paint: ShowWhen::FirstPaint.supported(),
             show_called: ShowWhen::ShowCalled.supported(),
         },
+        display_frame_rate: display_frame_rate_supported(),
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn display_frame_rate_supported() -> bool {
+    false
+}
+
 #[cfg(target_os = "macos")]
-pub use macos::{apply, insets, page_draws_background, set_drag_regions, set_tab_focuses_all, set_undrawn, title_bar_double_click};
+use macos::display_frame_rate_supported;
+#[cfg(target_os = "macos")]
+pub use macos::{apply, insets, page_configuration, page_draws_background, set_drag_regions, set_tab_focuses_all, set_undrawn, title_bar_double_click};
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{Chrome, Insets, Rect, TitleBarSize, TitleBarStyle};
+    use super::{Chrome, FrameRate, Insets, Rect, TitleBarSize, TitleBarStyle};
     use objc2::rc::Retained;
     use objc2_app_kit::{NSButton, NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility};
-    use objc2::msg_send;
-    use objc2::runtime::AnyObject;
-    use objc2_foundation::{ns_string, NSNumber, NSPoint, NSRect};
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{msg_send, sel, ClassType, MainThreadMarker};
+    use objc2_foundation::{ns_string, NSArray, NSNumber, NSPoint, NSRect, NSString};
+    use objc2_web_kit::{WKPreferences, WKWebViewConfiguration};
 
     const BUTTONS: [NSWindowButton; 3] =
         [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton];
@@ -658,6 +686,40 @@ mod macos {
             let preferences: Retained<AnyObject> = msg_send![&*configuration, preferences];
             let _: () = msg_send![&*preferences, setTabFocusesLinks: all];
         }
+    }
+
+    /// WebKit's feature (Safari's Develop → Feature Flags: "Prefer Page
+    /// Rendering Updates near 60fps") that holds pages to 60 fps on faster
+    /// displays. Unpublished, so checked before use. It's read when the
+    /// page is created: switching it on a live WKWebView changes nothing.
+    const NEAR_60FPS: &str = "PreferPageRenderingUpdatesNear60FPSEnabled";
+
+    fn preference_feature(key: &str) -> Option<Retained<AnyObject>> {
+        let class: &AnyClass = WKPreferences::class();
+        if !class.metaclass().responds_to(sel!(_features)) || !class.responds_to(sel!(_setEnabled:forFeature:)) {
+            return None;
+        }
+        // SAFETY: both selectors checked above; `_features` is an NSArray of _WKFeature.
+        let features: Retained<NSArray<AnyObject>> = unsafe { msg_send![class, _features] };
+        features.iter().find(|feature| {
+            let name: Option<Retained<NSString>> = unsafe { msg_send![&**feature, key] };
+            name.is_some_and(|name| name.to_string() == key)
+        })
+    }
+
+    pub fn display_frame_rate_supported() -> bool {
+        preference_feature(NEAR_60FPS).is_some()
+    }
+
+    /// A configuration for the app page's WKWebView, made before the page
+    /// is: `frameRate` only takes effect there. None off the main thread.
+    pub fn page_configuration(frame_rate: FrameRate) -> Option<Retained<WKWebViewConfiguration>> {
+        let configuration = unsafe { WKWebViewConfiguration::new(MainThreadMarker::new()?) };
+        if let Some(feature) = preference_feature(NEAR_60FPS) {
+            let preferences = unsafe { configuration.preferences() };
+            let _: () = unsafe { msg_send![&*preferences, _setEnabled: frame_rate == FrameRate::Sixty, forFeature: &*feature] };
+        }
+        Some(configuration)
     }
 
     extern "C" {
@@ -823,17 +885,19 @@ mod tests {
     fn launch_reads_its_keys_and_leaves_the_rest_alone() {
         let package = r#"{ "chain": { "window": { "titleBarStyle": "overlay", "showWhen": "firstPaint",
             "size": { "width": 1440, "height": 920 }, "minSize": { "width": 1180, "height": 760 },
-            "title": "Lazify", "tabFocus": "all" } } }"#;
+            "title": "Lazify", "tabFocus": "all", "frameRate": "display" } } }"#;
         let launch = Launch::from_package_json(package).unwrap();
         assert_eq!(launch.size, Some(Size { width: 1440.0, height: 920.0 }));
         assert_eq!(launch.min_size, Some(Size { width: 1180.0, height: 760.0 }));
         assert_eq!(launch.title.as_deref(), Some("Lazify"));
         assert_eq!(launch.tab_focus, TabFocus::All);
+        assert_eq!(launch.frame_rate, FrameRate::Display);
         assert_eq!(Chrome::from_package_json(package).unwrap().style, TitleBarStyle::Overlay);
         assert_eq!(FirstShow::from_package_json(package).unwrap().when, ShowWhen::FirstPaint);
         assert_eq!(Launch::from_package_json(r#"{ "name": "app" }"#).unwrap(), Launch::default());
-        let nulls = r#"{ "chain": { "window": { "size": null, "minSize": null, "title": null, "tabFocus": null } } }"#;
+        let nulls = r#"{ "chain": { "window": { "size": null, "minSize": null, "title": null, "tabFocus": null, "frameRate": null } } }"#;
         assert_eq!(Launch::from_package_json(nulls).unwrap(), Launch::default());
+        assert_eq!(Launch::default().frame_rate, FrameRate::Sixty);
     }
 
     #[test]
@@ -845,6 +909,7 @@ mod tests {
             (r#"{ "chain": { "window": { "size": { "width": 800, "height": 600, "x": 0 } } } }"#, "x"),
             (r#"{ "chain": { "window": { "size": { "width": 800, "height": 600 }, "minSize": { "width": 900, "height": 600 } } } }"#, "minSize"),
             (r#"{ "chain": { "window": { "tabFocus": "links" } } }"#, "links"),
+            (r#"{ "chain": { "window": { "frameRate": 120 } } }"#, "120"),
             (r#"{ "chain": { "window": { "title": 3 } } }"#, "3"),
         ] {
             let error = Launch::from_package_json(package).unwrap_err();
@@ -855,7 +920,7 @@ mod tests {
     #[test]
     fn set_options_refuses_launch_keys() {
         let mut chrome = Chrome::default();
-        for key in ["size", "minSize", "title", "tabFocus"] {
+        for key in ["size", "minSize", "title", "tabFocus", "frameRate"] {
             let error = chrome.merge(json!({ key: null })).unwrap_err();
             assert!(error.0.contains(key) && error.0.contains("package.json"), "{}", error.0);
         }

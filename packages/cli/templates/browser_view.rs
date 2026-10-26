@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{mpsc, Mutex};
 
-use chain_core::browser_view::{self as core, Bounds, BrowserViewError, Event, Floating};
+use chain_core::browser_view::{self as core, Bounds, BrowserViewError, Cutout, Event, Floating};
 use tauri::{Emitter, Manager};
 
 #[derive(Default)]
@@ -125,6 +125,7 @@ pub struct Availability {
     page_scripts: bool,
     run_in_frames: bool,
     floating: bool,
+    cutouts: bool,
 }
 
 #[tauri::command]
@@ -145,6 +146,7 @@ pub fn browser_view_availability() -> Availability {
         page_scripts: all,
         run_in_frames: all,
         floating: core::floating_supported(),
+        cutouts: all,
     }
 }
 
@@ -247,6 +249,12 @@ pub async fn browser_view_close(app: tauri::AppHandle, id: String) -> Result<(),
 pub async fn browser_view_set_bounds(app: tauri::AppHandle, id: String, bounds: Bounds) -> Result<(), String> {
     let bounds = bounds.checked().map_err(to_browser_view_command_error)?;
     on_main(&app, move || core::set_bounds(&id, bounds)).await
+}
+
+#[tauri::command]
+pub async fn browser_view_set_cutouts(app: tauri::AppHandle, id: String, cutouts: Vec<Cutout>) -> Result<(), String> {
+    let cutouts = cutouts.into_iter().map(Cutout::checked).collect::<Result<Vec<_>, _>>().map_err(to_browser_view_command_error)?;
+    on_main(&app, move || core::set_cutouts(&id, cutouts)).await
 }
 
 #[tauri::command]

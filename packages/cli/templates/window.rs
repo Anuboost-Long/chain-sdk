@@ -4,7 +4,8 @@
 // (build.rs points CHAIN_PACKAGE_JSON at it) and applied in setup, before
 // the first frame — including when the window first shows (showWhen),
 // which keeps it undrawn until then. Its size and title go into Tauri's
-// config before the window exists (configure). Options, defaults and the
+// config before the window exists (configure), and a page setting that
+// config can't carry makes setup create the window itself. Options, defaults and the
 // AppKit work are chain_core::window. See agent-docs/capabilities/window/.
 
 use std::collections::HashMap;
@@ -153,9 +154,20 @@ pub fn configure<R: Runtime>(context: &mut tauri::Context<R>) -> Result<(), Stri
         if let Some(title) = &launch.title {
             window.title.clone_from(title);
         }
+        #[cfg(target_os = "macos")]
+        if launch.frame_rate != core::FrameRate::default() && window.create {
+            window.create = false;
+            CREATED_IN_SETUP.lock().expect("window configs poisoned").push(window.clone());
+        }
     }
     Ok(())
 }
+
+/// Windows whose page needs a WebKit setting Tauri's config can't carry
+/// (`frameRate`), which WebKit only reads when the page is created: setup
+/// creates them instead of Tauri, as Tauri would, with that setting.
+#[cfg(target_os = "macos")]
+static CREATED_IN_SETUP: Mutex<Vec<tauri::utils::config::WindowConfig>> = Mutex::new(Vec::new());
 
 /// Applies package.json's "chain.window" to the windows Tauri created
 /// from tauri.conf.json. Without options it changes nothing at all. Setup
@@ -165,6 +177,11 @@ pub fn setup<R: Runtime>(app: &tauri::App<R>) -> Result<(), Box<dyn std::error::
     let first_show = FirstShow::from_package_json(PACKAGE_JSON).map_err(|e| e.0)?;
     let launch = Launch::from_package_json(PACKAGE_JSON).map_err(|e| e.0)?;
     let awaiting = Some(first_show.effective_when()).filter(|when| *when != ShowWhen::Immediately);
+    #[cfg(target_os = "macos")]
+    for config in CREATED_IN_SETUP.lock().expect("window configs poisoned").drain(..) {
+        let page = core::page_configuration(launch.frame_rate).ok_or("setup runs off the main thread")?;
+        tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.with_webview_configuration(page).build()?;
+    }
     for (label, window) in app.windows() {
         if !is_app_window(&label) {
             continue;

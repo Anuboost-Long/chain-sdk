@@ -44,12 +44,12 @@ actually applies (e.g. `overlay` on Windows reads back `standard`).
 
 ### `titleBarStyle`
 
-| Style | Title bar | Window buttons | Page starts |
-| --- | --- | --- | --- |
-| `standard` (default) | system, system colours | in the bar | below the bar |
-| `transparent` | system height, drawn in the window's background colour | in the bar | below the bar |
-| `overlay` | none drawn; the page shows through | over the page | at the window's top |
-| `hidden` | none | none | at the window's top |
+| Style                | Title bar                                              | Window buttons | Page starts         |
+| -------------------- | ------------------------------------------------------ | -------------- | ------------------- |
+| `standard` (default) | system, system colours                                 | in the bar     | below the bar       |
+| `transparent`        | system height, drawn in the window's background colour | in the bar     | below the bar       |
+| `overlay`            | none drawn; the page shows through                     | over the page  | at the window's top |
+| `hidden`             | none                                                   | none           | at the window's top |
 
 `hidden` keeps the window's rounded corners, shadow and resizing; the
 app draws its own close/minimise/zoom controls if it wants any.
@@ -140,13 +140,19 @@ another app meanwhile — showing never takes focus from another app.
 - **`isShown()`**: whether the window has appeared. `true` with
   `immediately`; once `true` it stays `true` (minimising, full screen
   and hiding the app don't change it).
-- **`onShown(listener)`** fires once, when it appears. It doesn't fire
-  for a window that's already shown, so check `isShown()` first:
+- **`onShown(listener)`** fires once, when it appears — right away if
+  it already has, so there's no need to check `isShown()` first:
 
   ```ts
-  if (await desktop.window.isShown()) start();
-  else desktop.window.onShown(start);
+  desktop.window.onShown(start);
   ```
+
+  It subscribes to the native `chain://window-shown` event before
+  checking the window's current state, closing the gap where `show()`
+  could run and fire that one-shot event in between the two checks (it
+  used to be the caller's job to avoid that gap, by checking `isShown()`
+  before calling `onShown()` — a busy main thread made that race easy
+  to lose, see `chain-sdk-requests/30` in the lazify-chain repo).
 
 Only the first appearance counts: reloading the page, or a hot reload
 in `chain dev`, never hides the window again.
@@ -188,6 +194,28 @@ moves focus to.
 Windows (WebView2) and Linux (WebKitGTK) already reach every element,
 so both values do the same there. The page's own focus order and
 focus styles are the app's.
+
+## Frame rate
+
+**`frameRate`** (startup-only, like the keys above): how often the
+app's page draws. Requested by Lazify (request 28,
+`docs/chain-sdk-requests/28-render-at-the-display-refresh-rate.md` in
+lazify-chain) for animations that matched the screen in Electron.
+
+- `"60fps"` (default): at most about 60 frames a second, the OS web
+  engine's own default on macOS, whatever the display.
+- `"display"`: as often as the display refreshes — 120 on a ProMotion
+  screen, 144 on a 144 Hz monitor — for CSS transitions, Web Animations
+  and `requestAnimationFrame` alike. On a 60 Hz display nothing
+  changes, and the OS still slows an idle or hidden page down.
+
+It covers the app's own page, from its first frame and across reloads;
+not `desktop.browserView` views or `desktop.browser` windows. On macOS
+Chain sets an unpublished WebKit switch (Safari's "Prefer Page
+Rendering Updates near 60fps" feature flag), after checking it exists:
+`availability().displayFrameRate` is false where it doesn't, and the
+page then draws at the engine's default. Windows (WebView2) already
+draws at the display's rate.
 
 ## Dragging the window
 
@@ -237,11 +265,11 @@ style or button changes, entering or leaving full screen.
 The SDK also keeps these CSS custom properties on the document's root
 element up to date (all lengths in `px`):
 
-| Property | Value |
-| --- | --- |
-| `--chain-title-bar-height` | `height` |
-| `--chain-title-bar-inset-left` | `left` |
-| `--chain-title-bar-inset-right` | `right` |
+| Property                                              | Value                          |
+| ----------------------------------------------------- | ------------------------------ |
+| `--chain-title-bar-height`                            | `height`                       |
+| `--chain-title-bar-inset-left`                        | `left`                         |
+| `--chain-title-bar-inset-right`                       | `right`                        |
 | `--chain-window-buttons-x`, `-y`, `-width`, `-height` | `windowButtons`, 0 when `null` |
 
 and the `data-chain-full-screen` attribute on the root element while the
@@ -260,32 +288,33 @@ buttons there).
 `availability()` never rejects and says which options work here.
 Options that don't work are accepted and ignored — never an error.
 
-| Option | macOS | Windows | Linux |
-| --- | --- | --- | --- |
-| `standard`, `hidden` | yes | yes (`hidden` = no OS frame) | yes (`hidden` = no decorations) |
-| `titleBarSize` | yes | ignored | ignored |
-| `transparent`, `overlay` | yes | falls back to `standard` | falls back to `standard` |
-| `titleVisible` | yes | ignored | ignored |
-| `windowButtons` visibility | yes | ignored | ignored |
-| `windowButtons.position` | yes | ignored | ignored |
-| `appearance` | yes | yes (title bar) | best effort (GTK) |
-| `backgroundColor` | yes | yes | yes |
-| drag regions, `startDrag` | yes | yes | yes |
-| insets | yes | all zero (no chrome over the page) | all zero |
-| full screen | yes | yes | yes |
-| `showWhen` `firstPaint`, `showCalled` | yes | falls back to `immediately` | falls back to `immediately` |
-| `size`, `minSize`, `title` | yes | yes | yes |
-| `tabFocus` `all` | yes | already the behaviour | already the behaviour |
+| Option                                | macOS                 | Windows                            | Linux                           |
+| ------------------------------------- | --------------------- | ---------------------------------- | ------------------------------- |
+| `standard`, `hidden`                  | yes                   | yes (`hidden` = no OS frame)       | yes (`hidden` = no decorations) |
+| `titleBarSize`                        | yes                   | ignored                            | ignored                         |
+| `transparent`, `overlay`              | yes                   | falls back to `standard`           | falls back to `standard`        |
+| `titleVisible`                        | yes                   | ignored                            | ignored                         |
+| `windowButtons` visibility            | yes                   | ignored                            | ignored                         |
+| `windowButtons.position`              | yes                   | ignored                            | ignored                         |
+| `appearance`                          | yes                   | yes (title bar)                    | best effort (GTK)               |
+| `backgroundColor`                     | yes                   | yes                                | yes                             |
+| drag regions, `startDrag`             | yes                   | yes                                | yes                             |
+| insets                                | yes                   | all zero (no chrome over the page) | all zero                        |
+| full screen                           | yes                   | yes                                | yes                             |
+| `showWhen` `firstPaint`, `showCalled` | yes                   | falls back to `immediately`        | falls back to `immediately`     |
+| `size`, `minSize`, `title`            | yes                   | yes                                | yes                             |
+| `tabFocus` `all`                      | yes                   | already the behaviour              | already the behaviour           |
+| `frameRate` `display`                 | yes (WebKit's switch) | already the behaviour              | not checked                     |
 
 Only macOS is verified; see `research/`.
 
 ## Errors
 
-| Code | When |
-| --- | --- |
-| `UNSUPPORTED` | outside a Chain app (`availability()` never rejects) |
-| `INVALID_ARGUMENT` | `setOptions()` with an unknown key or style, malformed colour, or negative/non-finite position, or with a startup-only key (`showWhen`, `showTimeout`, `size`, `minSize`, `title`, `tabFocus`) |
-| `NATIVE_FAILURE` | anything else |
+| Code               | When                                                                                                                                                                                                        |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UNSUPPORTED`      | outside a Chain app (`availability()` never rejects)                                                                                                                                                        |
+| `INVALID_ARGUMENT` | `setOptions()` with an unknown key or style, malformed colour, or negative/non-finite position, or with a startup-only key (`showWhen`, `showTimeout`, `size`, `minSize`, `title`, `tabFocus`, `frameRate`) |
+| `NATIVE_FAILURE`   | anything else                                                                                                                                                                                               |
 
 ## Non-goals
 

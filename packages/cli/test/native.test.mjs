@@ -1,249 +1,339 @@
 // .chain/native is generated from chain-sdk's templates and package.json
 // (mneme request 43). Runs on the built output: `npm run build && npm test`.
 
-import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { test } from "node:test";
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
 
-import { crateName, generateNativeProject, patchGitignore, readAppIdentity } from "../dist/native.js";
-import { clearBundles, collectRelease, targetRuns } from "../dist/build.js";
-import { buildCacheDir, keepsBuildCache, nativeProjectDir, prepareChainApp, releaseDir, releaseFolder, splitFlatRelease, updateFilesDir } from "../dist/nativeProject.js";
+import { clearBundles, collectRelease, targetRuns } from '../dist/build.js';
+import {
+	crateName,
+	generateNativeProject,
+	patchGitignore,
+	readAppIdentity
+} from '../dist/native.js';
+import {
+	buildCacheDir,
+	keepsBuildCache,
+	nativeProjectDir,
+	prepareChainApp,
+	releaseDir,
+	releaseFolder,
+	splitFlatRelease,
+	updateFilesDir
+} from '../dist/nativeProject.js';
 
 function app(pkg, nativeConf) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "chain-native-"));
-  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify(pkg, null, 2));
-  if (nativeConf) {
-    fs.mkdirSync(path.join(dir, ".chain/native"), { recursive: true });
-    fs.writeFileSync(path.join(dir, ".chain/native/tauri.conf.json"), JSON.stringify(nativeConf));
-  }
-  return dir;
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chain-native-'));
+	fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2));
+	if (nativeConf) {
+		fs.mkdirSync(path.join(dir, '.chain/native'), { recursive: true });
+		fs.writeFileSync(path.join(dir, '.chain/native/tauri.conf.json'), JSON.stringify(nativeConf));
+	}
+	return dir;
 }
 
 const quiet = (f) => {
-  const log = console.log;
-  console.log = () => {};
-  try {
-    return f();
-  } finally {
-    console.log = log;
-  }
+	const log = console.log;
+	console.log = () => {};
+	try {
+		return f();
+	} finally {
+		console.log = log;
+	}
 };
 
 test("a deleted native project comes back, and an unchanged one isn't rewritten", () => {
-  const dir = app({ name: "mneme", version: "1.2.3", dependencies: { "@chain/sdk": "file:../chain-sdk/packages/sdk" } });
-  const written = quiet(() => generateNativeProject(dir));
-  assert.ok(written.includes("Cargo.toml") && written.includes("tauri.conf.json") && written.includes("src/lib.rs"));
-  const conf = JSON.parse(fs.readFileSync(path.join(dir, ".chain/native/tauri.conf.json"), "utf8"));
-  assert.equal(conf.identifier, "dev.chain.mneme");
-  assert.equal(conf.version, "1.2.3");
-  const cargo = fs.readFileSync(path.join(dir, ".chain/native/Cargo.toml"), "utf8");
-  assert.match(cargo, /^name = "mneme"$/m);
-  assert.match(cargo, /chain-core = \{ path = "\.\.\/\.\.\/\.\.\/chain-sdk\/crates\/core", default-features = false \}/);
-  assert.match(fs.readFileSync(path.join(dir, ".chain/native/src/main.rs"), "utf8"), /mneme_lib::run\(\)/);
-  assert.deepEqual(quiet(() => generateNativeProject(dir)), []);
+	const dir = app({
+		name: 'mneme',
+		version: '1.2.3',
+		dependencies: { '@chain/sdk': 'file:../chain-sdk/packages/sdk' }
+	});
+	const written = quiet(() => generateNativeProject(dir));
+	assert.ok(
+		written.includes('Cargo.toml') &&
+			written.includes('tauri.conf.json') &&
+			written.includes('src/lib.rs')
+	);
+	const conf = JSON.parse(fs.readFileSync(path.join(dir, '.chain/native/tauri.conf.json'), 'utf8'));
+	assert.equal(conf.identifier, 'dev.chain.mneme');
+	assert.equal(conf.version, '1.2.3');
+	const cargo = fs.readFileSync(path.join(dir, '.chain/native/Cargo.toml'), 'utf8');
+	assert.match(cargo, /^name = "mneme"$/m);
+	assert.match(
+		cargo,
+		/chain-core = \{ path = "\.\.\/\.\.\/\.\.\/chain-sdk\/crates\/core", default-features = false \}/
+	);
+	assert.match(
+		fs.readFileSync(path.join(dir, '.chain/native/src/main.rs'), 'utf8'),
+		/mneme_lib::run\(\)/
+	);
+	assert.deepEqual(
+		quiet(() => generateNativeProject(dir)),
+		[]
+	);
 });
 
-test("a broken generated file is regenerated", () => {
-  const dir = app({ name: "mneme" });
-  quiet(() => generateNativeProject(dir));
-  const cargo = path.join(dir, ".chain/native/Cargo.toml");
-  fs.writeFileSync(cargo, "<<<<<<< yours\n[package\n=======\n>>>>>>> new\n");
-  assert.deepEqual(quiet(() => generateNativeProject(dir)), ["Cargo.toml"]);
-  assert.match(fs.readFileSync(cargo, "utf8"), /^\[package\]$/m);
+test('a broken generated file is regenerated', () => {
+	const dir = app({ name: 'mneme' });
+	quiet(() => generateNativeProject(dir));
+	const cargo = path.join(dir, '.chain/native/Cargo.toml');
+	fs.writeFileSync(cargo, '<<<<<<< yours\n[package\n=======\n>>>>>>> new\n');
+	assert.deepEqual(
+		quiet(() => generateNativeProject(dir)),
+		['Cargo.toml']
+	);
+	assert.match(fs.readFileSync(cargo, 'utf8'), /^\[package\]$/m);
 });
 
-test("the identity is pinned in package.json, keeping an existing native identifier", () => {
-  const dir = app({ name: "renamed-app" }, { productName: "Mneme", identifier: "dev.chain.mneme" });
-  assert.deepEqual(readAppIdentity(dir), { name: "Mneme", identifier: "dev.chain.mneme", version: "0.1.0", crate: "renamed-app" });
-  quiet(() => generateNativeProject(dir));
-  const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
-  assert.deepEqual(pkg.chain.app, { name: "Mneme", identifier: "dev.chain.mneme" });
-  fs.rmSync(path.join(dir, ".chain/native"), { recursive: true });
-  assert.equal(readAppIdentity(dir).identifier, "dev.chain.mneme", "kept after .chain/native is deleted");
+test('the identity is pinned in package.json, keeping an existing native identifier', () => {
+	const dir = app({ name: 'renamed-app' }, { productName: 'Mneme', identifier: 'dev.chain.mneme' });
+	assert.deepEqual(readAppIdentity(dir), {
+		name: 'Mneme',
+		identifier: 'dev.chain.mneme',
+		version: '0.1.0',
+		crate: 'renamed-app'
+	});
+	quiet(() => generateNativeProject(dir));
+	const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+	assert.deepEqual(pkg.chain.app, { name: 'Mneme', identifier: 'dev.chain.mneme' });
+	fs.rmSync(path.join(dir, '.chain/native'), { recursive: true });
+	assert.equal(
+		readAppIdentity(dir).identifier,
+		'dev.chain.mneme',
+		'kept after .chain/native is deleted'
+	);
 });
 
 test("Chain's ignore rules expose its baseline and ignore generated native files, once", () => {
-  const patched = patchGitignore("node_modules\n.chain/\ndist\n");
-  assert.doesNotMatch(patched, /^\.chain\/$/m);
-  assert.match(patched, /^\/\.chain\/native\/\*$/m);
-  assert.match(patched, /^!\/\.chain\/native\/Cargo\.lock$/m);
-  assert.match(patched, /^\/\.cached\/$/m);
-  assert.match(patched, /^\/release\/$/m);
-  assert.match(patched, /^\/release-updates\/$/m);
-  assert.equal(patchGitignore(patched), patched);
+	const patched = patchGitignore('node_modules\n.chain/\ndist\n');
+	assert.doesNotMatch(patched, /^\.chain\/$/m);
+	assert.match(patched, /^\/\.chain\/native\/\*$/m);
+	assert.match(patched, /^!\/\.chain\/native\/Cargo\.lock$/m);
+	assert.match(patched, /^\/\.cached\/$/m);
+	assert.match(patched, /^\/release\/$/m);
+	assert.match(patched, /^\/release-updates\/$/m);
+	assert.equal(patchGitignore(patched), patched);
 });
 
-test("the ignore rules from when the app shipped into released/ move to release/, once", () => {
-  const before = patchGitignore("dist\n").replace("/release/\n/release-updates/\n", "/released/\n");
-  const patched = patchGitignore(`${before}coverage\n`);
-  assert.doesNotMatch(patched, /^\/released\/$/m);
-  assert.equal(patched.match(/^\/\.cached\/$/gm).length, 1);
-  assert.equal(patched.match(/^# Chain: /gm).length, 1);
-  assert.match(patched, /^coverage$/m);
-  assert.equal(patched, patchGitignore(patched));
+test('the ignore rules from when the app shipped into released/ move to release/, once', () => {
+	const before = patchGitignore('dist\n').replace('/release/\n/release-updates/\n', '/released/\n');
+	const patched = patchGitignore(`${before}coverage\n`);
+	assert.doesNotMatch(patched, /^\/released\/$/m);
+	assert.equal(patched.match(/^\/\.cached\/$/gm).length, 1);
+	assert.equal(patched.match(/^# Chain: /gm).length, 1);
+	assert.match(patched, /^coverage$/m);
+	assert.equal(patched, patchGitignore(patched));
 });
 
-test("the ignore rules from when released/ held the native project give way", () => {
-  const patched = patchGitignore("dist\n\n# Chain: released is generated by chain dev/build — only its Cargo.lock\n# is kept. Commit .chain/baseline/ (chain update's merge ancestor).\n/released/*\n!/released/Cargo.lock\n");
-  assert.doesNotMatch(patched, /^\/released\/\*$/m);
-  assert.doesNotMatch(patched, /^!\/released\/Cargo\.lock$/m);
-  assert.match(patched, /^\/release\/$/m);
+test('the ignore rules from when released/ held the native project give way', () => {
+	const patched = patchGitignore(
+		"dist\n\n# Chain: released is generated by chain dev/build — only its Cargo.lock\n# is kept. Commit .chain/baseline/ (chain update's merge ancestor).\n/released/*\n!/released/Cargo.lock\n"
+	);
+	assert.doesNotMatch(patched, /^\/released\/\*$/m);
+	assert.doesNotMatch(patched, /^!\/released\/Cargo\.lock$/m);
+	assert.match(patched, /^\/release\/$/m);
 });
 
-test("the native project is hidden in .chain, the cache in .cached, and release/ is what ships", () => {
-  assert.equal(nativeProjectDir("/example/app"), "/example/app/.chain/native");
-  assert.equal(buildCacheDir("/example/app"), "/example/app/.cached");
-  assert.equal(releaseDir("/example/app"), "/example/app/release");
-  assert.equal(updateFilesDir("/example/app"), "/example/app/release-updates");
+test('the native project is hidden in .chain, the cache in .cached, and release/ is what ships', () => {
+	assert.equal(nativeProjectDir('/example/app'), '/example/app/.chain/native');
+	assert.equal(buildCacheDir('/example/app'), '/example/app/.cached');
+	assert.equal(releaseDir('/example/app'), '/example/app/release');
+	assert.equal(updateFilesDir('/example/app'), '/example/app/release-updates');
 });
 
-test("an app that shipped into released/ moves to release/, its update feed to release-updates/", () => {
-  const dir = app({ name: "mneme", chain: { app: { name: "Mneme", identifier: "dev.chain.mneme" } } });
-  fs.mkdirSync(path.join(dir, "released/updates"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "released/updates/latest.json"), "{}");
-  fs.writeFileSync(path.join(dir, "released/Mneme_0.0.9_aarch64.dmg"), "");
+test('an app that shipped into released/ moves to release/, its update feed to release-updates/', () => {
+	const dir = app({
+		name: 'mneme',
+		chain: { app: { name: 'Mneme', identifier: 'dev.chain.mneme' } }
+	});
+	fs.mkdirSync(path.join(dir, 'released/updates'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'released/updates/latest.json'), '{}');
+	fs.writeFileSync(path.join(dir, 'released/Mneme_0.0.9_aarch64.dmg'), '');
 
-  quiet(() => prepareChainApp(dir));
+	quiet(() => prepareChainApp(dir));
 
-  assert.equal(fs.existsSync(path.join(dir, "released")), false);
-  assert.deepEqual(fs.readdirSync(path.join(dir, "release/macos-arm64")), ["Mneme_0.0.9_aarch64.dmg"]);
-  assert.equal(fs.readFileSync(path.join(dir, "release-updates/latest.json"), "utf8"), "{}");
-  assert.match(fs.readFileSync(path.join(dir, ".gitignore"), "utf8"), /^\/release\/$/m);
+	assert.equal(fs.existsSync(path.join(dir, 'released')), false);
+	assert.deepEqual(fs.readdirSync(path.join(dir, 'release/macos-arm64')), [
+		'Mneme_0.0.9_aarch64.dmg'
+	]);
+	assert.equal(fs.readFileSync(path.join(dir, 'release-updates/latest.json'), 'utf8'), '{}');
+	assert.match(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), /^\/release\/$/m);
 });
 
-test("a native project from when it lived in released/ moves to .chain/native, its cache to .cached", () => {
-  const dir = app({ name: "mneme" });
-  const old = path.join(dir, "released");
-  fs.mkdirSync(path.join(old, "target/release"), { recursive: true });
-  fs.writeFileSync(path.join(old, "Cargo.toml"), "[package]\n");
-  fs.writeFileSync(path.join(old, "Cargo.lock"), "legacy lock\n");
-  fs.writeFileSync(path.join(old, "tauri.conf.json"), JSON.stringify({ productName: "Mneme", identifier: "dev.chain.mneme" }));
+test('a native project from when it lived in released/ moves to .chain/native, its cache to .cached', () => {
+	const dir = app({ name: 'mneme' });
+	const old = path.join(dir, 'released');
+	fs.mkdirSync(path.join(old, 'target/release'), { recursive: true });
+	fs.writeFileSync(path.join(old, 'Cargo.toml'), '[package]\n');
+	fs.writeFileSync(path.join(old, 'Cargo.lock'), 'legacy lock\n');
+	fs.writeFileSync(
+		path.join(old, 'tauri.conf.json'),
+		JSON.stringify({ productName: 'Mneme', identifier: 'dev.chain.mneme' })
+	);
 
-  quiet(() => prepareChainApp(dir));
+	quiet(() => prepareChainApp(dir));
 
-  assert.equal(fs.existsSync(old), false);
-  assert.equal(fs.readFileSync(path.join(dir, ".chain/native/Cargo.lock"), "utf8"), "legacy lock\n");
-  assert.equal(fs.existsSync(path.join(dir, ".chain/native/target")), false);
-  assert.equal(fs.existsSync(path.join(dir, ".cached/release")), true);
-  assert.equal(readAppIdentity(dir).identifier, "dev.chain.mneme");
+	assert.equal(fs.existsSync(old), false);
+	assert.equal(
+		fs.readFileSync(path.join(dir, '.chain/native/Cargo.lock'), 'utf8'),
+		'legacy lock\n'
+	);
+	assert.equal(fs.existsSync(path.join(dir, '.chain/native/target')), false);
+	assert.equal(fs.existsSync(path.join(dir, '.cached/release')), true);
+	assert.equal(readAppIdentity(dir).identifier, 'dev.chain.mneme');
 });
 
 test("a native project's target/ holding only the dev inspector file stays put", () => {
-  const dir = app({ name: "mneme" });
-  const inspector = path.join(dir, ".chain/native/target/chain-inspector.json");
-  fs.mkdirSync(path.dirname(inspector), { recursive: true });
-  fs.writeFileSync(inspector, "{}");
-  quiet(() => prepareChainApp(dir));
-  assert.equal(fs.readFileSync(inspector, "utf8"), "{}");
-  assert.equal(fs.existsSync(path.join(dir, ".cached")), false);
+	const dir = app({ name: 'mneme' });
+	const inspector = path.join(dir, '.chain/native/target/chain-inspector.json');
+	fs.mkdirSync(path.dirname(inspector), { recursive: true });
+	fs.writeFileSync(inspector, '{}');
+	quiet(() => prepareChainApp(dir));
+	assert.equal(fs.readFileSync(inspector, 'utf8'), '{}');
+	assert.equal(fs.existsSync(path.join(dir, '.cached')), false);
 });
 
 function buildScriptRun(target, profile, name, ranIn) {
-  const run = path.join(target, profile, "build", name);
-  fs.mkdirSync(path.join(run, "out"), { recursive: true });
-  fs.writeFileSync(path.join(run, "root-output"), path.join(ranIn, profile, "build", name, "out"));
-  fs.mkdirSync(path.join(target, profile, ".fingerprint", name), { recursive: true });
-  return run;
+	const run = path.join(target, profile, 'build', name);
+	fs.mkdirSync(path.join(run, 'out'), { recursive: true });
+	fs.writeFileSync(path.join(run, 'root-output'), path.join(ranIn, profile, 'build', name, 'out'));
+	fs.mkdirSync(path.join(target, profile, '.fingerprint', name), { recursive: true });
+	return run;
 }
 
-test("a moved build cache reruns the build scripts that ran at the old path, keeping the rest", () => {
-  const dir = app({ name: "mneme" });
-  const oldTarget = path.join(dir, "released/target");
-  const cache = path.join(dir, ".cached");
-  fs.mkdirSync(path.join(dir, "released"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "released/Cargo.toml"), "[package]\n");
-  buildScriptRun(oldTarget, "aarch64-apple-darwin/release", "tauri-84f1", oldTarget);
+test('a moved build cache reruns the build scripts that ran at the old path, keeping the rest', () => {
+	const dir = app({ name: 'mneme' });
+	const oldTarget = path.join(dir, 'released/target');
+	const cache = path.join(dir, '.cached');
+	fs.mkdirSync(path.join(dir, 'released'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'released/Cargo.toml'), '[package]\n');
+	buildScriptRun(oldTarget, 'aarch64-apple-darwin/release', 'tauri-84f1', oldTarget);
 
-  quiet(() => prepareChainApp(dir));
-  const rebuilt = buildScriptRun(cache, "release", "tauri-0f2a", cache);
-  const migrated = buildScriptRun(cache, "x86_64-apple-darwin/release", "tauri-84f1", oldTarget);
-  quiet(() => prepareChainApp(dir));
+	quiet(() => prepareChainApp(dir));
+	const rebuilt = buildScriptRun(cache, 'release', 'tauri-0f2a', cache);
+	const migrated = buildScriptRun(cache, 'x86_64-apple-darwin/release', 'tauri-84f1', oldTarget);
+	quiet(() => prepareChainApp(dir));
 
-  assert.equal(fs.existsSync(path.join(cache, "aarch64-apple-darwin/release/build/tauri-84f1")), false);
-  assert.equal(fs.existsSync(path.join(cache, "aarch64-apple-darwin/release/.fingerprint/tauri-84f1")), false);
-  assert.equal(fs.existsSync(migrated), false);
-  assert.equal(fs.existsSync(rebuilt), true);
-  assert.equal(fs.existsSync(path.join(cache, "release/.fingerprint/tauri-0f2a")), true);
+	assert.equal(
+		fs.existsSync(path.join(cache, 'aarch64-apple-darwin/release/build/tauri-84f1')),
+		false
+	);
+	assert.equal(
+		fs.existsSync(path.join(cache, 'aarch64-apple-darwin/release/.fingerprint/tauri-84f1')),
+		false
+	);
+	assert.equal(fs.existsSync(migrated), false);
+	assert.equal(fs.existsSync(rebuilt), true);
+	assert.equal(fs.existsSync(path.join(cache, 'release/.fingerprint/tauri-0f2a')), true);
 });
 
 test('the build cache is kept unless package.json says "chain.cache": false', () => {
-  assert.equal(keepsBuildCache(app({ name: "mneme" })), true);
-  assert.equal(keepsBuildCache(app({ name: "mneme", chain: { cache: false } })), false);
-  assert.throws(() => keepsBuildCache(app({ name: "mneme", chain: { cache: "no" } })), /must be true or false/);
+	assert.equal(keepsBuildCache(app({ name: 'mneme' })), true);
+	assert.equal(keepsBuildCache(app({ name: 'mneme', chain: { cache: false } })), false);
+	assert.throws(
+		() => keepsBuildCache(app({ name: 'mneme', chain: { cache: 'no' } })),
+		/must be true or false/
+	);
 });
 
-test("a flat release/ moves into the architecture folder its installer names", () => {
-  const dir = app({ name: "mneme" });
-  fs.mkdirSync(path.join(dir, "release/Mneme.app"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "release/Mneme_0.1.0_universal.dmg"), "");
-  assert.equal(splitFlatRelease(dir), "macos-universal");
-  assert.deepEqual(fs.readdirSync(path.join(dir, "release")), ["macos-universal"]);
-  assert.deepEqual(fs.readdirSync(path.join(dir, "release/macos-universal")).sort(), ["Mneme.app", "Mneme_0.1.0_universal.dmg"]);
-  assert.equal(splitFlatRelease(dir), undefined);
+test('a flat release/ moves into the architecture folder its installer names', () => {
+	const dir = app({ name: 'mneme' });
+	fs.mkdirSync(path.join(dir, 'release/Mneme.app'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'release/Mneme_0.1.0_universal.dmg'), '');
+	assert.equal(splitFlatRelease(dir), 'macos-universal');
+	assert.deepEqual(fs.readdirSync(path.join(dir, 'release')), ['macos-universal']);
+	assert.deepEqual(fs.readdirSync(path.join(dir, 'release/macos-universal')).sort(), [
+		'Mneme.app',
+		'Mneme_0.1.0_universal.dmg'
+	]);
+	assert.equal(splitFlatRelease(dir), undefined);
 });
 
 test("release/'s folders name the platform and architecture", () => {
-  assert.equal(releaseFolder("aarch64-apple-darwin"), "macos-arm64");
-  assert.equal(releaseFolder("x86_64-apple-darwin"), "macos-x64");
-  assert.equal(releaseFolder("universal-apple-darwin"), "macos-universal");
-  assert.equal(releaseFolder("x86_64-pc-windows-msvc"), "windows-x64");
-  assert.equal(releaseFolder("aarch64-pc-windows-msvc"), "windows-arm64");
-  assert.equal(releaseFolder("x86_64-unknown-linux-gnu"), "linux-x64");
-  assert.match(releaseFolder(undefined), /^(?:macos|windows|linux)-(?:arm64|x64|x86)$/);
+	assert.equal(releaseFolder('aarch64-apple-darwin'), 'macos-arm64');
+	assert.equal(releaseFolder('x86_64-apple-darwin'), 'macos-x64');
+	assert.equal(releaseFolder('universal-apple-darwin'), 'macos-universal');
+	assert.equal(releaseFolder('x86_64-pc-windows-msvc'), 'windows-x64');
+	assert.equal(releaseFolder('aarch64-pc-windows-msvc'), 'windows-arm64');
+	assert.equal(releaseFolder('x86_64-unknown-linux-gnu'), 'linux-x64');
+	assert.match(releaseFolder(undefined), /^(?:macos|windows|linux)-(?:arm64|x64|x86)$/);
 });
 
 test("--target macos-all is the universal build, then each architecture's", () => {
-  assert.deepEqual(targetRuns(["--target", "macos-all", "--debug"]), [
-    ["--target", "universal-apple-darwin", "--debug"],
-    ["--target", "aarch64-apple-darwin", "--debug"],
-    ["--target", "x86_64-apple-darwin", "--debug"]
-  ]);
-  assert.deepEqual(targetRuns(["--target", "aarch64-apple-darwin"]), [["--target", "aarch64-apple-darwin"]]);
-  assert.deepEqual(targetRuns([]), [[]]);
+	assert.deepEqual(targetRuns(['--target', 'macos-all', '--debug']), [
+		['--target', 'universal-apple-darwin', '--debug'],
+		['--target', 'aarch64-apple-darwin', '--debug'],
+		['--target', 'x86_64-apple-darwin', '--debug']
+	]);
+	assert.deepEqual(targetRuns(['--target', 'aarch64-apple-darwin']), [
+		['--target', 'aarch64-apple-darwin']
+	]);
+	assert.deepEqual(targetRuns([]), [[]]);
 });
 
 test("each build replaces only its own architecture's folder in release/", () => {
-  const dir = app({ name: "mneme" });
-  const target = path.join(dir, ".cached");
-  for (const triple of ["universal-apple-darwin", "aarch64-apple-darwin"]) {
-    const dmg = path.join(target, triple, "release/bundle/dmg");
-    fs.mkdirSync(dmg, { recursive: true });
-    fs.writeFileSync(path.join(dmg, `Mneme_0.1.0_${triple.split("-")[0]}.dmg`), "");
-    collectRelease(dir, target, ["--target", triple]);
-  }
-  assert.deepEqual(fs.readdirSync(path.join(dir, "release")).sort(), ["macos-arm64", "macos-universal"]);
-  assert.deepEqual(fs.readdirSync(path.join(dir, "release/macos-universal")), ["Mneme_0.1.0_universal.dmg"]);
+	const dir = app({ name: 'mneme' });
+	const target = path.join(dir, '.cached');
+	for (const triple of ['universal-apple-darwin', 'aarch64-apple-darwin']) {
+		const dmg = path.join(target, triple, 'release/bundle/dmg');
+		fs.mkdirSync(dmg, { recursive: true });
+		fs.writeFileSync(path.join(dmg, `Mneme_0.1.0_${triple.split('-')[0]}.dmg`), '');
+		collectRelease(dir, target, ['--target', triple]);
+	}
+	assert.deepEqual(fs.readdirSync(path.join(dir, 'release')).sort(), [
+		'macos-arm64',
+		'macos-universal'
+	]);
+	assert.deepEqual(fs.readdirSync(path.join(dir, 'release/macos-universal')), [
+		'Mneme_0.1.0_universal.dmg'
+	]);
 });
 
 test("release/ gets only this build's app and installers, not a bundle from an earlier app name", () => {
-  const dir = app({ name: "mneme" });
-  const target = path.join(dir, ".cached");
-  const args = ["--target", "universal-apple-darwin"];
-  const bundle = path.join(target, "universal-apple-darwin/release/bundle");
-  fs.mkdirSync(path.join(bundle, "macos/mneme-old.app"), { recursive: true });
-  fs.mkdirSync(path.join(dir, "release/macos-universal"), { recursive: true });
-  fs.writeFileSync(path.join(dir, "release/macos-universal/Mneme_0.0.9_universal.dmg"), "");
+	const dir = app({ name: 'mneme' });
+	const target = path.join(dir, '.cached');
+	const args = ['--target', 'universal-apple-darwin'];
+	const bundle = path.join(target, 'universal-apple-darwin/release/bundle');
+	fs.mkdirSync(path.join(bundle, 'macos/mneme-old.app'), { recursive: true });
+	fs.mkdirSync(path.join(dir, 'release/macos-universal'), { recursive: true });
+	fs.writeFileSync(path.join(dir, 'release/macos-universal/Mneme_0.0.9_universal.dmg'), '');
 
-  clearBundles(target, args);
-  fs.mkdirSync(path.join(bundle, "macos/Mneme.app/Contents/MacOS"), { recursive: true });
-  fs.writeFileSync(path.join(bundle, "macos/Mneme.app/Contents/MacOS/mneme"), "binary");
-  fs.symlinkSync("MacOS/mneme", path.join(bundle, "macos/Mneme.app/Contents/link"));
-  fs.writeFileSync(path.join(bundle, "macos/Mneme.app.tar.gz"), "");
-  fs.mkdirSync(path.join(bundle, "dmg"));
-  fs.writeFileSync(path.join(bundle, "dmg/Mneme_0.1.0_universal.dmg"), "");
-  fs.writeFileSync(path.join(bundle, "dmg/bundle_dmg.sh"), "");
-  const shipped = collectRelease(dir, target, args);
+	clearBundles(target, args);
+	fs.mkdirSync(path.join(bundle, 'macos/Mneme.app/Contents/MacOS'), { recursive: true });
+	fs.writeFileSync(path.join(bundle, 'macos/Mneme.app/Contents/MacOS/mneme'), 'binary');
+	fs.symlinkSync('MacOS/mneme', path.join(bundle, 'macos/Mneme.app/Contents/link'));
+	fs.writeFileSync(path.join(bundle, 'macos/Mneme.app.tar.gz'), '');
+	fs.mkdirSync(path.join(bundle, 'dmg'));
+	fs.writeFileSync(path.join(bundle, 'dmg/Mneme_0.1.0_universal.dmg'), '');
+	fs.writeFileSync(path.join(bundle, 'dmg/bundle_dmg.sh'), '');
+	const shipped = collectRelease(dir, target, args);
 
-  assert.deepEqual(shipped.sort(), ["macos-universal/Mneme.app", "macos-universal/Mneme_0.1.0_universal.dmg"]);
-  assert.deepEqual(fs.readdirSync(path.join(dir, "release/macos-universal")).sort(), ["Mneme.app", "Mneme_0.1.0_universal.dmg"]);
-  assert.equal(fs.readFileSync(path.join(dir, "release/macos-universal/Mneme.app/Contents/MacOS/mneme"), "utf8"), "binary");
-  assert.equal(fs.readlinkSync(path.join(dir, "release/macos-universal/Mneme.app/Contents/link")), "MacOS/mneme");
-  assert.equal(fs.existsSync(path.join(bundle, "dmg/bundle_dmg.sh")), true);
+	assert.deepEqual(shipped.sort(), [
+		'macos-universal/Mneme.app',
+		'macos-universal/Mneme_0.1.0_universal.dmg'
+	]);
+	assert.deepEqual(fs.readdirSync(path.join(dir, 'release/macos-universal')).sort(), [
+		'Mneme.app',
+		'Mneme_0.1.0_universal.dmg'
+	]);
+	assert.equal(
+		fs.readFileSync(
+			path.join(dir, 'release/macos-universal/Mneme.app/Contents/MacOS/mneme'),
+			'utf8'
+		),
+		'binary'
+	);
+	assert.equal(
+		fs.readlinkSync(path.join(dir, 'release/macos-universal/Mneme.app/Contents/link')),
+		'MacOS/mneme'
+	);
+	assert.equal(fs.existsSync(path.join(bundle, 'dmg/bundle_dmg.sh')), true);
 });
 
 test("crate names follow create-tauri-app's", () => {
-  assert.equal(crateName("lazify-chain"), "lazify-chain");
-  assert.equal(crateName("My App!"), "my-app");
+	assert.equal(crateName('lazify-chain'), 'lazify-chain');
+	assert.equal(crateName('My App!'), 'my-app');
 });

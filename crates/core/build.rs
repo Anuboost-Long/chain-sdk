@@ -39,6 +39,7 @@ fn main() {
     println!("cargo:rerun-if-changed=swift/ChainPdf.swift");
     println!("cargo:rerun-if-changed=swift/ChainShare.swift");
     println!("cargo:rerun-if-changed=swift/ChainAttention.swift");
+    println!("cargo:rerun-if-changed=swift/ChainBrowserView.swift");
     println!("cargo:rerun-if-env-changed=CHAIN_SHERPA_ONNX_ARCHIVE_DIR");
     println!("cargo::rustc-check-cfg=cfg(chain_no_sherpa)");
     // tts turns on speech, so these two are every sherpa-onnx user.
@@ -211,7 +212,7 @@ fn build_swift_bridge() {
     let target = format!("{arch}-apple-macos{SWIFT_MIN_MACOS}");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let sdk = run("xcrun", &["--sdk", "macosx", "--show-sdk-path"]);
-    let mut sources = vec!["swift/ChainWindow.swift", "swift/ChainPdf.swift", "swift/ChainAttention.swift"];
+    let mut sources = vec!["swift/ChainWindow.swift", "swift/ChainPdf.swift", "swift/ChainAttention.swift", "swift/ChainBrowserView.swift"];
     let mut frameworks = vec!["Foundation", "CoreGraphics", "AppKit", "WebKit", "CoreText"];
     if feature("SPEECH") {
         sources.push("swift/ChainSpeech.swift");

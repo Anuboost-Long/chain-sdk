@@ -408,13 +408,14 @@ never run — checklist in research/WINDOWS.md
 Possible package:
 `@chain/sdk` (bundled in core)
 
-
 ## BrowserView
 
 Used by:
 lazify (request 18 — its in-app browser tabs and the agent's dev-server
 preview, each on its own named session; request 21 — its ad/tracker
-blocker and media picture-in-picture on those views)
+blocker and media picture-in-picture on those views; request 23 — a
+floating page window; request 27 — its toolbar panels and right-click
+menu over a still-visible page, as cutouts)
 
 Generalizable:
 Yes — any app that shows third-party web content inside its own layout
@@ -433,6 +434,7 @@ Not started — WebView2 `CoreWebView2Controller` with deferrals (AGENTS.md)
 
 Possible package:
 `@chain/sdk` (bundled in core)
+
 ## Embeddings
 
 Used by:
@@ -465,6 +467,7 @@ the window buttons on it, instead of under macOS 27's solid title bar;
 request 40 — show the window only once its launch screen has painted);
 lazify (request 11 — open at 1440×920, never smaller than 1180×760,
 titled "Lazify"; request 12 — Tab reaching every button, as in
+Electron; request 28 — animations at the display's refresh rate, as in
 Electron)
 
 Generalizable:

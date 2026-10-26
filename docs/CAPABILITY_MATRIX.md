@@ -265,6 +265,10 @@ surviving relaunch), early page scripts with an `ask()` channel back to
 the app, and `runInFrames()` (every frame, cross-origin included, as a
 user gesture — picture-in-picture verified, behind the opt-in
 `allowPictureInPicture`, which uses an unpublished WebKit preference).
+Request 27 added `setCutouts()`: app panels over a live view. On macOS
+27 AppKit's hit test sends a cutout to the app's page and the rest to
+the view, across `setBounds()`; the mask's pixels and real clicks are
+left to Lazify's acceptance checks.
 
 `updates` (lazify request 22 — the built app updates itself) is verified
 on macOS 27 with a `chain init` test app: install-on-quit and
@@ -304,4 +308,7 @@ full screen) applies, `showWhen` falls back to `immediately`, through Tauri's ow
 startup-only `size`, `minSize`, `title` and `tabFocus`: size, centring,
 title, the minimum (standard bar) and WebKit's `tabFocusesLinks` read
 back right on macOS 27, and in lazify a hand drag stopped at the
-minimum and a real Tab press walked its buttons.
+minimum and a real Tab press walked its buttons. Lazify's request 28
+added startup-only `frameRate: "display"`: on a 120 Hz built-in display
+a `chain init` app's page went from 60 to ~117 fps under
+`chain inspect --trace` (144 Hz and 60 Hz displays not measured).

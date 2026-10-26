@@ -82,7 +82,7 @@ not implementation choices — WebKit's documented, versioned public API
   Chromium computes this internally and Electron surfaces it on
   `did-create-window`; nothing in `WKNavigationAction` or
   `WKWindowFeatures` names it, and no WebKit delegate method returns
-  anything like it. What *is* available, from `WKNavigationAction`, is
+  anything like it. What _is_ available, from `WKNavigationAction`, is
   `modifierFlags` + `buttonNumber` for the action that triggered the new
   window, plus `WKWindowFeatures`' visibility/resizing/size hints — the
   same raw signals a browser would derive its own disposition-like
@@ -165,7 +165,7 @@ uniformly on macOS.** Three of the five (geolocation, camera/mic,
 device-motion aren't even in the request — only mentioned as an
 example) are real per-ask intercepts; the five the request actually
 names (fullscreen, pointer lock, keyboard lock, DRM, clipboard write)
-are *config toggles decided once at guest creation* at best, and
+are _config toggles decided once at guest creation_ at best, and
 possibly entirely ungated. Raised with Lazify (see the reply this
 research produced) rather than silently promising a decide-per-request
 hook that WebKit has no method to back.
@@ -181,7 +181,7 @@ hook that WebKit has no method to back.
   the real guest and testing against live sites.
 - **Not verified**: whether `with_bounds`, `with_data_store_identifier`,
   and the swizzling technique `browser.rs` already uses actually compose
-  correctly for a *child* webview inside a window that also hosts the
+  correctly for a _child_ webview inside a window that also hosts the
   app's own primary webview (today's `browser.rs` swizzle targets a
   window's only webview). No guest has been created yet. Whether
   blocking any Rust thread inside a `decidePolicyForNavigationAction`
@@ -355,7 +355,7 @@ session views already use. Electron Lazify did it with a `BrowserWindow`
     The panel still becomes key, so the page gets typing.
   - `level = NSFloatingWindowLevel` (Electron's "floating").
   - `collectionBehavior = CanJoinAllSpaces | FullScreenAuxiliary |
-    IgnoresCycle | FullScreenDisallowsTiling`. NSWindow.h: at most one
+IgnoresCycle | FullScreenDisallowsTiling`. NSWindow.h: at most one
     of FullScreenPrimary/Auxiliary/None — Auxiliary ("can be shown with
     the fullscreen window") is the one that matters, so FullScreenNone
     can't also be set. IgnoresCycle keeps it out of ⌘\`.
@@ -385,3 +385,36 @@ session views already use. Electron Lazify did it with a `BrowserWindow`
   can't know. The app's own `close(id)` doesn't report. Closing the
   app's window or reloading its page closes floating views too, as for
   embedded ones (the command layer already does this by owner).
+
+## Cutouts (request 27), 24 October 2026
+
+Lazify's request 27 (`docs/chain-sdk-requests/27-app-menus-over-an-embedded-page.md`
+in lazify-chain): toolbar panels and a right-click menu over a view,
+with the page still visible around them. In Electron the page is a
+`<webview>` in the DOM, so app elements simply stack over it.
+
+- **Why not a snapshot.** `WKWebView.takeSnapshot` would give a still
+  image for the app to draw while the view hides — Lazify's minimum.
+  But it's a round trip per open (encode, IPC, decode), the image goes
+  stale (video), and the view still has to hide and come back. A mask
+  needs none of that and stays live.
+- **Drawing.** A `CAShapeLayer` as the view layer's `mask`, path = the
+  layer's bounds minus the cutouts (`CGPath.subtracting`, macOS 13+;
+  views need 14). Subtracting the cutouts' union (nonzero fill) keeps
+  overlapping boxes one hole — even-odd would refill their overlap.
+  Implicit animations off, so a moved cutout doesn't glide.
+- **Coordinates.** WKWebView is flipped, and its backing layer is
+  `geometryFlipped`; a sublayer at (10, 10) in the layer maps to the
+  same window point as (10, 10) in the view (checked in a bare AppKit
+  test), so the view's own coordinates go straight into the path.
+- **Clicks.** `NSView.hitTest:` on the subclass returns nil inside a
+  cutout; the superview's hit test then continues to the next view
+  down — the app's page (and `ChainDragView` above it, which itself
+  only answers inside drag regions). Checked with `superview.hitTest`
+  in a live app. Scroll-wheel events follow hit testing too.
+- **Pointer.** WebKit's tracking area covers the whole view, so it
+  would still get `mouseMoved:` (hover, cursor) over a cutout:
+  `mouseMoved:` isn't passed on there. Not watched by a person yet.
+- **Not covered**: shadows or translucency outside the box show the
+  app's page; keyboard focus stays where it was (a click in the panel
+  goes to the app page, which takes first responder normally).

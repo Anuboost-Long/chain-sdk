@@ -39,6 +39,15 @@ opening size, minimum size and title, and `tabFocus` (requests 11, 12).
   the bar macOS measures it against) and, for `tabFocus: "all"`, turns
   on WKPreferences `tabFocusesLinks` (`set_tab_focuses_all`), which
   WebKit treats as Tab reaching every control.
+- **Frame rate** (`frameRate`): startup-only, `Launch::frame_rate`.
+  WebKit holds pages to ~60 fps unless its unpublished
+  `PreferPageRenderingUpdatesNear60FPSEnabled` feature is off, and only
+  reads it when the page is created. So with `"display"`,
+  `window::configure` marks the config's windows `create: false` and
+  `setup` creates them as Tauri would, passing
+  `core::page_configuration` (a WKWebViewConfiguration with the switch
+  off) through `with_webview_configuration`. Without the key, Tauri
+  creates the windows as before.
 - **Drag regions**: the SDK (`packages/sdk/src/window.ts`) measures
   `data-chain-drag-region` elements and their holes (interactive
   elements, `="false"`) and sends them on every layout change. On macOS
@@ -65,15 +74,19 @@ opening size, minimum size and title, and `tabFocus` (requests 11, 12).
 ```
 
 ```tsx
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
-<nav data-chain-drag-region
-     style={{ height: 52, paddingLeft: "calc(var(--chain-title-bar-inset-left, 0px) + 12px)" }}>
-  <button>Still clickable</button>
-</nav>
+<nav
+	data-chain-drag-region
+	style={{ height: 52, paddingLeft: 'calc(var(--chain-title-bar-inset-left, 0px) + 12px)' }}
+>
+	<button>Still clickable</button>
+</nav>;
 
-await desktop.window.setOptions({ appearance: "light", backgroundColor: "#f7f5f0" });
-const off = desktop.window.onFullScreenChange((full) => { /* ... */ });
+await desktop.window.setOptions({ appearance: 'light', backgroundColor: '#f7f5f0' });
+const off = desktop.window.onFullScreenChange((full) => {
+	/* ... */
+});
 ```
 
 Show the window once the page has drawn (no white frame before a dark
@@ -86,9 +99,9 @@ launch screen), or when the app says so:
 ```ts
 // "showCalled": show once the data is in; calling it again does nothing.
 await desktop.window.show();
-// Start a launch animation when the window is actually visible.
-if (await desktop.window.isShown()) start();
-else desktop.window.onShown(start);
+// Start a launch animation when the window is actually visible —
+// fires right away if it already is.
+desktop.window.onShown(start);
 ```
 
 Open at a size, never smaller than the layout needs, with a real title,
@@ -102,6 +115,16 @@ and let Tab reach every button as in Chromium:
   "tabFocus": "all"
 } }
 ```
+
+Draw the page at the display's refresh rate (120 fps on ProMotion)
+instead of WebKit's 60:
+
+```json
+"chain": { "window": { "frameRate": "display" } }
+```
+
+Check it with `chain inspect --trace start` / `--trace dump`: frames
+per second over an animation should match the display.
 
 Restart `chain dev` after editing `package.json`'s options. Prefer
 `titleBarSize` over `windowButtons.position` for a native feel. Full

@@ -1,300 +1,302 @@
-import { agentServer } from "./agent-server";
-import { attention } from "./attention";
-import { audioRecorder } from "./audio-recorder";
-import { browser } from "./browser";
-import { browserView } from "./browser-view";
-import { embeddings } from "./embeddings";
-import { files } from "./files";
-import { folders } from "./folders";
-import { http } from "./http";
-import { keepAwake } from "./keep-awake";
-import { models } from "./models";
-import { packages } from "./packages";
-import { pageZoom } from "./page-zoom";
-import { pdf } from "./pdf";
-import { platform } from "./platform";
-import { ports } from "./ports";
-import { processRunner } from "./process-runner";
-import { share } from "./share";
-import { speech } from "./speech";
-import { storage } from "./storage";
-import { terminal } from "./terminal";
-import { tts } from "./tts";
-import { updates } from "./updates";
-import { vision } from "./vision";
-import { appWindow } from "./window";
+import { agentServer } from './agent-server';
+import { attention } from './attention';
+import { audioRecorder } from './audio-recorder';
+import { browser } from './browser';
+import { browserView } from './browser-view';
+import { embeddings } from './embeddings';
+import { files } from './files';
+import { folders } from './folders';
+import { http } from './http';
+import { keepAwake } from './keep-awake';
+import { models } from './models';
+import { packages } from './packages';
+import { pageZoom } from './page-zoom';
+import { pdf } from './pdf';
+import { platform } from './platform';
+import { ports } from './ports';
+import { processRunner } from './process-runner';
+import { share } from './share';
+import { speech } from './speech';
+import { storage } from './storage';
+import { terminal } from './terminal';
+import { tts } from './tts';
+import { updates } from './updates';
+import { vision } from './vision';
+import { appWindow } from './window';
 
 /**
  * Public Chain SDK entry point. Applications import `desktop` from
  * "@chain/sdk" and never reach into Tauri, Rust, or native code directly.
  */
 export const desktop = {
-  platform,
-  storage,
-  files,
-  folders,
-  http,
-  agentServer,
-  processRunner,
-  terminal,
-  ports,
-  attention,
-  pageZoom,
-  keepAwake,
-  vision,
-  speech,
-  models,
-  packages,
-  tts,
-  audioRecorder,
-  browser,
-  browserView,
-  embeddings,
-  window: appWindow,
-  pdf,
-  share,
-  updates
+	platform,
+	storage,
+	files,
+	folders,
+	http,
+	agentServer,
+	processRunner,
+	terminal,
+	ports,
+	attention,
+	pageZoom,
+	keepAwake,
+	vision,
+	speech,
+	models,
+	packages,
+	tts,
+	audioRecorder,
+	browser,
+	browserView,
+	embeddings,
+	window: appWindow,
+	pdf,
+	share,
+	updates
 };
 
-export { sql } from "./storage-table";
+export { sql } from './storage-table';
 export type {
-  AvailableUpdate,
-  UpdateProgress,
-  UpdatesApi,
-  UpdatesStatus,
-  UpdatesUnsubscribe,
-  UpdatesUnsupportedReason
-} from "./contracts/updates";
+	AvailableUpdate,
+	UpdateProgress,
+	UpdatesApi,
+	UpdatesStatus,
+	UpdatesUnsubscribe,
+	UpdatesUnsupportedReason
+} from './contracts/updates';
 
-export type { ChainError, ChainErrorCode } from "./errors";
-export type { PlatformInfo, ChainOs, ChainArch } from "./contracts/platform";
-export type { PortsApi } from "./contracts/ports";
+export type { ChainError, ChainErrorCode } from './errors';
+export type { PlatformInfo, ChainOs, ChainArch } from './contracts/platform';
+export type { PortsApi } from './contracts/ports';
 export type {
-  AttentionApi,
-  AttentionUnsubscribe,
-  NotificationPermission,
-  NotifyOptions,
-  NotifyResult
-} from "./contracts/attention";
-export type { PageZoomApi } from "./contracts/page-zoom";
-export type { KeepAwakeApi, KeepAwakeOptions, KeepAwakeStatus } from "./contracts/keep-awake";
+	AttentionApi,
+	AttentionUnsubscribe,
+	NotificationPermission,
+	NotifyOptions,
+	NotifyResult
+} from './contracts/attention';
+export type { PageZoomApi } from './contracts/page-zoom';
+export type { KeepAwakeApi, KeepAwakeOptions, KeepAwakeStatus } from './contracts/keep-awake';
 export type {
-  StorageApi,
-  StorageScope,
-  StorageTable,
-  TableQuery,
-  Migration,
-  ExecuteResult,
-  SqlFragment,
-  Column,
-  Filter,
-  Values,
-  OrderBy,
-  Target
-} from "./contracts/storage";
-export type { FilesApi, PickOptions, PickedFile, SaveOptions, SavedFile } from "./contracts/files";
+	StorageApi,
+	StorageScope,
+	StorageTable,
+	TableQuery,
+	Migration,
+	ExecuteResult,
+	SqlFragment,
+	Column,
+	Filter,
+	Values,
+	OrderBy,
+	Target
+} from './contracts/storage';
+export type { FilesApi, PickOptions, PickedFile, SaveOptions, SavedFile } from './contracts/files';
 export type {
-  FoldersApi,
-  FolderGrant,
-  FolderAccess,
-  FolderGrantSource,
-  AppFolderKind,
-  PickFoldersOptions,
-  FolderEntry,
-  FolderEntryKind,
-  ListOptions,
-  ReadTextOptions,
-  ReadBytesOptions,
-  DeleteOptions,
-  WatchOptions,
-  FolderChange,
-  FolderChangeKind,
-  FolderChangeHandler,
-  FolderWatch,
-  FoldersUnsubscribe
-} from "./contracts/folders";
+	FoldersApi,
+	FolderGrant,
+	FolderAccess,
+	FolderGrantSource,
+	AppFolderKind,
+	PickFoldersOptions,
+	FolderEntry,
+	FolderEntryKind,
+	ListOptions,
+	ReadTextOptions,
+	ReadBytesOptions,
+	DeleteOptions,
+	WatchOptions,
+	FolderChange,
+	FolderChangeKind,
+	FolderChangeHandler,
+	FolderWatch,
+	FoldersUnsubscribe
+} from './contracts/folders';
 export type {
-  HttpApi,
-  HttpResponse,
-  HttpError,
-  HttpRequestConfig,
-  HttpMethod,
-  HttpData,
-  HttpParamValue
-} from "./contracts/http";
+	HttpApi,
+	HttpResponse,
+	HttpError,
+	HttpRequestConfig,
+	HttpMethod,
+	HttpData,
+	HttpParamValue
+} from './contracts/http';
 export type {
-  AgentServerApi,
-  AgentServerRequest,
-  AgentServerResponse,
-  AgentServerHandler,
-  AgentServerInfo
-} from "./contracts/agent-server";
+	AgentServerApi,
+	AgentServerRequest,
+	AgentServerResponse,
+	AgentServerHandler,
+	AgentServerInfo
+} from './contracts/agent-server';
 export type {
-  ProcessRunnerApi,
-  ProcessArg,
-  ProcessHandle,
-  ProcessByteChunk,
-  ProcessByteHandler,
-  ProcessOutputChunk,
-  ProcessOutputHandler,
-  ProcessRunOptions,
-  ProcessExit
-} from "./contracts/process-runner";
+	ProcessRunnerApi,
+	ProcessArg,
+	ProcessHandle,
+	ProcessByteChunk,
+	ProcessByteHandler,
+	ProcessOutputChunk,
+	ProcessOutputHandler,
+	ProcessRunOptions,
+	ProcessExit
+} from './contracts/process-runner';
 export type {
-  TerminalApi,
-  StartTerminalOptions,
-  TerminalSession,
-  TerminalExit,
-  TerminalOutput,
-  TerminalBacklog,
-  TerminalOutputHandler,
-  TerminalExitHandler,
-  TerminalUnsubscribe
-} from "./contracts/terminal";
+	TerminalApi,
+	StartTerminalOptions,
+	TerminalSession,
+	TerminalExit,
+	TerminalOutput,
+	TerminalBacklog,
+	TerminalOutputHandler,
+	TerminalExitHandler,
+	TerminalUnsubscribe
+} from './contracts/terminal';
 export type {
-  VisionApi,
-  RecognizeTextOptions,
-  RecognizedText,
-  RecognizedLine,
-  TextBox,
-  RecognizeDocumentOptions,
-  RecognizedDocument,
-  DocumentParagraph,
-  RecognizedTable,
-  TableCell,
-  RecognizedList
-} from "./contracts/vision";
+	VisionApi,
+	RecognizeTextOptions,
+	RecognizedText,
+	RecognizedLine,
+	TextBox,
+	RecognizeDocumentOptions,
+	RecognizedDocument,
+	DocumentParagraph,
+	RecognizedTable,
+	TableCell,
+	RecognizedList
+} from './contracts/vision';
 export type {
-  SpeechApi,
-  TranscribeOptions,
-  Transcript,
-  TranscriptSegment,
-  SpeechEngine,
-  AsrModelConfig
-} from "./contracts/speech";
+	SpeechApi,
+	TranscribeOptions,
+	Transcript,
+	TranscriptSegment,
+	SpeechEngine,
+	AsrModelConfig
+} from './contracts/speech';
 export type {
-  ModelsApi,
-  ModelManifest,
-  InstalledModel,
-  ModelInstallProgress
-} from "./contracts/models";
+	ModelsApi,
+	ModelManifest,
+	InstalledModel,
+	ModelInstallProgress
+} from './contracts/models';
 export type {
-  PackagesApi,
-  PackageManifest,
-  InstalledPackage,
-  PackageInstallProgress
-} from "./contracts/packages";
+	PackagesApi,
+	PackageManifest,
+	InstalledPackage,
+	PackageInstallProgress
+} from './contracts/packages';
 export type {
-  TtsApi,
-  TtsModelConfig,
-  TtsVoice,
-  SynthesizeOptions,
-  CompiledAudio,
-  SegmentTiming
-} from "./contracts/tts";
+	TtsApi,
+	TtsModelConfig,
+	TtsVoice,
+	SynthesizeOptions,
+	CompiledAudio,
+	SegmentTiming
+} from './contracts/tts';
 export type {
-  AudioRecorderApi,
-  RecordingSource,
-  RecordingAvailability,
-  StartRecordingOptions,
-  FinishedRecording,
-  Microphone,
-  MicrophoneTransport,
-  MicrophoneChange,
-  RecordingStarted
-} from "./contracts/audio-recorder";
+	AudioRecorderApi,
+	RecordingSource,
+	RecordingAvailability,
+	StartRecordingOptions,
+	FinishedRecording,
+	Microphone,
+	MicrophoneTransport,
+	MicrophoneChange,
+	RecordingStarted
+} from './contracts/audio-recorder';
 export type {
-  BrowserApi,
-  BrowserAvailability,
-  BrowserButton,
-  BrowserButtonPress,
-  BrowserClosed,
-  BrowserFetchError,
-  BrowserFetchOptions,
-  BrowserFetchResponse,
-  BrowserFrame,
-  BrowserOpenOptions,
-  BrowserPage,
-  BrowserPageContent,
-  BrowserSessionOptions,
-  BrowserUnsubscribe
-} from "./contracts/browser";
+	BrowserApi,
+	BrowserAvailability,
+	BrowserButton,
+	BrowserButtonPress,
+	BrowserClosed,
+	BrowserFetchError,
+	BrowserFetchOptions,
+	BrowserFetchResponse,
+	BrowserFrame,
+	BrowserOpenOptions,
+	BrowserPage,
+	BrowserPageContent,
+	BrowserSessionOptions,
+	BrowserUnsubscribe
+} from './contracts/browser';
 export type {
-  BrowserViewApi,
-  BrowserViewAvailability,
-  BrowserViewBounds,
-  BrowserViewClosed,
-  BrowserViewCrash,
-  BrowserViewCreateOptions,
-  BrowserViewFrame,
-  BrowserViewFloating,
-  BrowserViewFrameResult,
-  BrowserViewInitiator,
-  BrowserViewLoadFailure,
-  BrowserViewLoadFailureReason,
-  BrowserViewMessage,
-  BrowserViewModifiers,
-  BrowserViewMouseButton,
-  BrowserViewNavigationKind,
-  BrowserViewNavigationRequest,
-  BrowserViewNewWindow,
-  BrowserViewResourceType,
-  BrowserViewRule,
-  BrowserViewRuleAction,
-  BrowserViewRuleList,
-  BrowserViewRuleTrigger,
-  BrowserViewScript,
-  BrowserViewState,
-  BrowserViewUnsubscribe,
-  BrowserViewWindowFeatures
-} from "./contracts/browser-view";
+	BrowserViewApi,
+	BrowserViewAvailability,
+	BrowserViewBounds,
+	BrowserViewCutout,
+	BrowserViewClosed,
+	BrowserViewCrash,
+	BrowserViewCreateOptions,
+	BrowserViewFrame,
+	BrowserViewFloating,
+	BrowserViewFrameResult,
+	BrowserViewInitiator,
+	BrowserViewLoadFailure,
+	BrowserViewLoadFailureReason,
+	BrowserViewMessage,
+	BrowserViewModifiers,
+	BrowserViewMouseButton,
+	BrowserViewNavigationKind,
+	BrowserViewNavigationRequest,
+	BrowserViewNewWindow,
+	BrowserViewResourceType,
+	BrowserViewRule,
+	BrowserViewRuleAction,
+	BrowserViewRuleList,
+	BrowserViewRuleTrigger,
+	BrowserViewScript,
+	BrowserViewState,
+	BrowserViewUnsubscribe,
+	BrowserViewWindowFeatures
+} from './contracts/browser-view';
 export type {
-  EmbeddingsApi,
-  EmbeddingsAvailability,
-  EmbeddingModel,
-  EmbeddingModelConfig,
-  EmbeddingPooling,
-  EmbeddingInput,
-  EmbedOptions,
-  Embeddings,
-  EmbeddedText,
-  CountTokensOptions,
-  TokenCounts
-} from "./contracts/embeddings";
+	EmbeddingsApi,
+	EmbeddingsAvailability,
+	EmbeddingModel,
+	EmbeddingModelConfig,
+	EmbeddingPooling,
+	EmbeddingInput,
+	EmbedOptions,
+	Embeddings,
+	EmbeddedText,
+	CountTokensOptions,
+	TokenCounts
+} from './contracts/embeddings';
 export type {
-  WindowApi,
-  WindowAvailability,
-  WindowOptions,
-  WindowStartupOptions,
-  ShowWhen,
-  WindowSize,
-  TabFocus,
-  WindowButtonsOptions,
-  WindowButtonsPosition,
-  WindowAppearance,
-  WindowRect,
-  WindowUnsubscribe,
-  ResolvedWindowOptions,
-  TitleBarInsets,
-  TitleBarSize,
-  TitleBarStyle
-} from "./contracts/window";
+	WindowApi,
+	WindowAvailability,
+	WindowOptions,
+	WindowStartupOptions,
+	ShowWhen,
+	WindowSize,
+	TabFocus,
+	FrameRate,
+	WindowButtonsOptions,
+	WindowButtonsPosition,
+	WindowAppearance,
+	WindowRect,
+	WindowUnsubscribe,
+	ResolvedWindowOptions,
+	TitleBarInsets,
+	TitleBarSize,
+	TitleBarStyle
+} from './contracts/window';
 export type {
-  PdfApi,
-  PdfAvailability,
-  RenderPdfOptions,
-  RenderedPdf,
-  PaperSize,
-  PaperDimensions,
-  PageOrientation,
-  PageMargins,
-  PageMarginText
-} from "./contracts/pdf";
+	PdfApi,
+	PdfAvailability,
+	RenderPdfOptions,
+	RenderedPdf,
+	PaperSize,
+	PaperDimensions,
+	PageOrientation,
+	PageMargins,
+	PageMarginText
+} from './contracts/pdf';
 export type {
-  ShareApi,
-  ShareAvailability,
-  ShareOptions,
-  ShareResult,
-  ShareAnchor,
-  SharedFile
-} from "./contracts/share";
+	ShareApi,
+	ShareAvailability,
+	ShareOptions,
+	ShareResult,
+	ShareAnchor,
+	SharedFile
+} from './contracts/share';

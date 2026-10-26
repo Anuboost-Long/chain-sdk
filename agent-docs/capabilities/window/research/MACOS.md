@@ -5,30 +5,30 @@ wry 0.55.1, in `apps/playground` (dev build), 6 October 2026.
 
 ## What maps to what
 
-| Option | AppKit | Where |
-| --- | --- | --- |
-| `overlay`, `hidden` | `styleMask` + `.fullSizeContentView` | `window.rs` (objc2) |
-| `transparent`, `overlay`, `hidden` | `titlebarAppearsTransparent = true` | `window.rs` |
-| `titleVisible` | `titleVisibility` | `window.rs` |
-| button visibility (`hidden` = all hidden) | `standardWindowButton(_:).isHidden` | `window.rs` |
-| `titleBarSize` | an empty `NSToolbar` + `toolbarStyle` `.unifiedCompact` / `.unified` | `ChainWindow.swift` |
-| `windowButtons.position` | button/container frames, re-applied on frame-change notifications | `ChainWindow.swift` |
-| `appearance` | Tauri `set_theme` → `NSWindow.appearance` (app-wide on macOS) | template |
-| `backgroundColor` | Tauri `set_background_color` + WKWebView `drawsBackground = NO` | template + `window.rs` |
-| drag regions, double-click | `ChainDragView` over the WKWebView, `performDrag(with:)` | `ChainWindow.swift` |
-| insets | `frame.height − contentLayoutRect.maxY`; buttons via `convert(_:to: nil)` | `window.rs` |
-| full screen | `styleMask.contains(.fullScreen)` / Tauri `is_fullscreen` on `Resized` | `window.rs` + template |
+| Option                                    | AppKit                                                                    | Where                  |
+| ----------------------------------------- | ------------------------------------------------------------------------- | ---------------------- |
+| `overlay`, `hidden`                       | `styleMask` + `.fullSizeContentView`                                      | `window.rs` (objc2)    |
+| `transparent`, `overlay`, `hidden`        | `titlebarAppearsTransparent = true`                                       | `window.rs`            |
+| `titleVisible`                            | `titleVisibility`                                                         | `window.rs`            |
+| button visibility (`hidden` = all hidden) | `standardWindowButton(_:).isHidden`                                       | `window.rs`            |
+| `titleBarSize`                            | an empty `NSToolbar` + `toolbarStyle` `.unifiedCompact` / `.unified`      | `ChainWindow.swift`    |
+| `windowButtons.position`                  | button/container frames, re-applied on frame-change notifications         | `ChainWindow.swift`    |
+| `appearance`                              | Tauri `set_theme` → `NSWindow.appearance` (app-wide on macOS)             | template               |
+| `backgroundColor`                         | Tauri `set_background_color` + WKWebView `drawsBackground = NO`           | template + `window.rs` |
+| drag regions, double-click                | `ChainDragView` over the WKWebView, `performDrag(with:)`                  | `ChainWindow.swift`    |
+| insets                                    | `frame.height − contentLayoutRect.maxY`; buttons via `convert(_:to: nil)` | `window.rs`            |
+| full screen                               | `styleMask.contains(.fullScreen)` / Tauri `is_fullscreen` on `Resized`    | `window.rs` + template |
 
 `hidden` is overlay with every button hidden, not `decorations: false`:
 a borderless window loses its rounded corners, shadow and resize edges.
 
 ## Measured layouts (macOS 27)
 
-| Bar | Height | Close button left | Close top | Button size | Spacing |
-| --- | --- | --- | --- | --- | --- |
-| standard title bar | 32 | 9 | 9 | 14 | 23 |
-| compact toolbar (`medium`) | 40 | 12 | 13 | 14 | 23 |
-| unified toolbar (`large`) | 52 | 19 | 19 | 14 | 23 |
+| Bar                        | Height | Close button left | Close top | Button size | Spacing |
+| -------------------------- | ------ | ----------------- | --------- | ----------- | ------- |
+| standard title bar         | 32     | 9                 | 9         | 14          | 23      |
+| compact toolbar (`medium`) | 40     | 12                | 13        | 14          | 23      |
+| unified toolbar (`large`)  | 52     | 19                | 19        | 14          | 23      |
 
 ## Findings
 
@@ -49,8 +49,7 @@ a borderless window loses its rounded corners, shadow and resize edges.
   or spacing"). A toolbar makes AppKit itself lay out a taller bar —
   hence `titleBarSize`, the recommended option.
 - **A toolbar created before the window shows reported a 66 pt bar**
-  (52 + a 14 pt label row) even though the buttons were laid out for
-  52. `displayMode = .iconOnly` fixes it.
+  (52 + a 14 pt label row) even though the buttons were laid out for 52. `displayMode = .iconOnly` fixes it.
 - **Resetting `position` to `null`**: `setNeedsLayout` /
   `layoutSubtreeIfNeeded` on the theme frame doesn't put the buttons
   back; rebuilding the title bar does (a toolbar set and restored).
@@ -122,6 +121,34 @@ a borderless window loses its rounded corners, shadow and resize edges.
   read back `true`, and WebKit applies preference changes to the page
   it's showing. A real Tab press wasn't possible here (no Accessibility
   grant for synthetic keys; `dispatchEvent` doesn't move focus).
+
+## Frame rate (lazify request 28)
+
+- **What caps it.** WebKit's `PreferPageRenderingUpdatesNear60FPSEnabled`
+  (Safari: Develop → Feature Flags → "Prefer Page Rendering Updates
+  near 60fps"), on by default — one of `+[WKPreferences _features]`
+  (601 on macOS 27; also listed in `_experimentalFeatures`), switched
+  with `-[WKPreferences _setEnabled:forFeature:]`. Both unpublished:
+  `page_configuration` checks the selectors and the key before use.
+- **Only at creation.** A bare WKWebView in a floating window, rAF
+  counted for 3 s on the 120 Hz built-in display
+  (`NSScreen.maximumFramesPerSecond` 120): default 184–191 frames (60
+  fps); switch off on the configuration before `initWithFrame:` 379
+  (126 fps); switched off on the live webview's preferences, then
+  reloaded, or then removed and re-added to the window: 191 every time.
+  So unlike `tabFocusesLinks` it can't be set from `with_webview`.
+- **Tauri.** `WebviewWindowBuilder::with_webview_configuration` (macOS)
+  hands wry a configuration to build on; wry then uses that
+  configuration's `websiteDataStore` instead of choosing one (default
+  store unless `incognito`/`dataStoreIdentifier`). Config windows are
+  created by Tauri before the app's setup callback, so the template
+  marks them `create: false` and builds them first thing in setup,
+  the same `from_config(...).build()` Tauri's own setup does.
+- **In a Chain app:** 245 frames in 4.07 s without the key, 475 with
+  it (`chain inspect --trace`, idle, focused).
+- A unit test can't touch WKPreferences: the chain-core test binary is
+  SIGKILLed when it does (WebKit in a bare test process). Verified in
+  an app instead.
 
 ## Not verified
 

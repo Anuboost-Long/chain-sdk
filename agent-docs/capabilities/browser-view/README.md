@@ -17,9 +17,21 @@ lazify-chain repo). macOS 14+ only today.
   Tauri webview would carry the app's IPC bridge and init scripts into
   other sites. A plain `WKWebView` has neither — verified: a page in a
   view sees no `__TAURI_INTERNALS__`, `ipc` or `webkit.messageHandlers.ipc`.
-- **The subclass `ChainWebView`** only overrides `willOpenMenu:withEvent:`
+- **The subclass `ChainWebView`** overrides `willOpenMenu:withEvent:`
   to drop the engine's "… in New Window" and "Download …" menu items
-  (dead in a view — WebKit never calls a delegate for them).
+  (dead in a view — WebKit never calls a delegate for them), and
+  `hitTest:`/`mouseMoved:` for cutouts (below).
+- **Cutouts** (`setCutouts`, Lazify request 27): app panels over a
+  live view. `View.cutouts` keeps them in page coordinates; `cut()`
+  converts them into the view's own coordinates whenever the view is
+  placed or they change, and (1) stores the rects in `ChainWebView`'s
+  ivars — `hitTest:` returns nil inside one, so AppKit goes on to the
+  app's page under it, and `mouseMoved:` isn't passed to WebKit there —
+  and (2) has `chain_view_set_cutouts` (`swift/ChainBrowserView.swift`)
+  set a `CAShapeLayer` mask on the view's layer: its bounds minus the
+  union of the rounded rects. A layer-backed WKWebView's layer is
+  `geometryFlipped` like the view, so view coordinates are layer
+  coordinates. The page is never resized or told anything.
 - **Placement**: bounds are CSS px in the app page; `place()` scales by
   the page's own `pageZoom`, flips into the page's coordinates if it
   isn't flipped (Tauri's content view isn't), and converts into the
@@ -98,56 +110,83 @@ lazify-chain repo). macOS 14+ only today.
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
-const host = document.querySelector("#tab-content")!;
+const host = document.querySelector('#tab-content')!;
 const id = await desktop.browserView.create({
-  url: "https://example.com",
-  session: "lazify-web",
-  bounds: host.getBoundingClientRect(),
-  decideNavigation: true,
-  swipeNavigation: true,
-  allowFullscreen: true
+	url: 'https://example.com',
+	session: 'lazify-web',
+	bounds: host.getBoundingClientRect(),
+	decideNavigation: true,
+	swipeNavigation: true,
+	allowFullscreen: true
 });
-new ResizeObserver(() => desktop.browserView.setBounds(id, host.getBoundingClientRect())).observe(host);
+new ResizeObserver(() => desktop.browserView.setBounds(id, host.getBoundingClientRect())).observe(
+	host
+);
 
 desktop.browserView.onState((state) => state.id === id && renderTab(state));
 desktop.browserView.onNavigationRequest((request) => {
-  if (request.id !== id) return;
-  const backgroundTab = request.modifiers.meta || request.button === "middle";
-  if (backgroundTab) openTab(request.url, { background: true });
-  desktop.browserView.answer(request.requestId, !backgroundTab);
+	if (request.id !== id) return;
+	const backgroundTab = request.modifiers.meta || request.button === 'middle';
+	if (backgroundTab) openTab(request.url, { background: true });
+	desktop.browserView.answer(request.requestId, !backgroundTab);
 });
-desktop.browserView.onNewWindow((request) => openTab(request.url, { userAction: (request.inputAgeMs ?? Infinity) < 5000 }));
+desktop.browserView.onNewWindow((request) =>
+	openTab(request.url, { userAction: (request.inputAgeMs ?? Infinity) < 5000 })
+);
 
 // Switching tabs: keep every view, show one.
 await desktop.browserView.setVisible(otherId, false);
 
 // An ad blocker, on the browser's session only.
-await desktop.browserView.setRules({ session: "lazify-web", id: "network", rules: networkRules });
-await desktop.browserView.setScript({ session: "lazify-web", id: "cosmetics", source: cosmeticsScript });
+await desktop.browserView.setRules({ session: 'lazify-web', id: 'network', rules: networkRules });
+await desktop.browserView.setScript({
+	session: 'lazify-web',
+	id: 'cosmetics',
+	source: cosmeticsScript
+});
 desktop.browserView.handleMessages(({ frame, message }) => cosmeticsFor(frame.url, message)); // untrusted input
 
 // Media picture-in-picture (view created with allowPictureInPicture: true).
-const results = await desktop.browserView.runInFrames(id, `
+const results = await desktop.browserView.runInFrames(
+	id,
+	`
   if (document.pictureInPictureElement) { await document.exitPictureInPicture(); return "exited"; }
   const video = [...document.querySelectorAll("video")].find((v) => !v.paused);
   if (!video) return "none";
   await video.requestPictureInPicture();
   return "entered";
-`);
+`
+);
 ```
 
-A view always draws above the page: hide it (`setVisible`) while a menu
-or dialog must overlap it.
+A view always draws above the page. For a small app panel over it (a
+toolbar popover, a right-click menu), cut the panel's box out of the
+view — the page stays live around it — and remove the cutout when the
+panel closes. Hide the view (`setVisible`) under a full dialog.
+
+```ts
+const panel = popover.getBoundingClientRect();
+await desktop.browserView.setCutouts(id, [
+	{ x: panel.x, y: panel.y, width: panel.width, height: panel.height, radius: 12 }
+]);
+// ...when it moves, again; when it closes:
+await desktop.browserView.setCutouts(id, []);
+```
+
+Under a cutout the app's own page shows, so keep the panel opaque —
+a shadow outside its box shows the app's page, not the site.
 
 ## Files to check
 
 - `capabilities/browser-view/contract.ts` — types.
 - `agent-docs/capabilities/browser-view/CONTRACT.md` — semantics, non-goals.
 - `crates/core/src/browser_view.rs` — rules (`may_show`, `Bounds`,
-  `failure_reason`, initiator mapping) with unit tests; `macos` module:
-  view creation, delegates, registry, input monitor, menu pruning;
+  `Cutout`, `failure_reason`, initiator mapping) with unit tests; `macos`
+  module: view creation, delegates, registry, input monitor, menu
+  pruning, cutouts (`cut`, `ChainWebView`'s hit testing);
+- `crates/core/swift/ChainBrowserView.swift` — the cutout mask;
   `elsewhere`: UNSUPPORTED stubs.
 - `packages/cli/templates/browser_view.rs` (and the playground copy) —
   commands, event emission, owner tracking, hold timeouts.

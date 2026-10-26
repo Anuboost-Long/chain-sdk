@@ -1685,6 +1685,7 @@ pub fn run() {
             browser_view::browser_view_close,
             browser_view::browser_view_set_bounds,
             browser_view::browser_view_set_visible,
+            browser_view::browser_view_set_cutouts,
             browser_view::browser_view_load,
             browser_view::browser_view_go,
             browser_view::browser_view_reload,

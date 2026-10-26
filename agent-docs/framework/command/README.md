@@ -144,7 +144,7 @@ dev:web"`) unchanged — `npm run` itself walks up looking for the
   and `x86_64-apple-darwin`. The universal build compiles both thin
   architectures into the same `.cached`, so the next two recompile only
   the app's own crate (its config differs) and bundle; they also skip `beforeBuildCommand` (`--config
-  build.beforeBuildCommand: null`), since the frontend is identical. With
+build.beforeBuildCommand: null`), since the frontend is identical. With
   `chain.updates`, the thin builds' feed entries replace the universal
   archive for their platform key, so updates stay small.
 - **The build cache is `.cached/`** (`buildCacheDir`): `chain build`
@@ -237,7 +237,7 @@ instead of depending on real terminal emulation:
   message are kept in `state.errorMessage` for `printFailureSummary()`
   (lazify request 24 follow-up): collecting goes on past a blank line —
   Cargo often puts the reason there (`package … depends on chain-core
-  with feature dev but chain-core does not have that feature`) — and
+with feature dev but chain-core does not have that feature`) — and
   stops at a Tauri banner or, outside the block, at the next diagnostic
   or `Compiling`/`Finished`/`Running`. A Tauri `Error` banner is kept
   only if nothing came before it, because it only wraps the Cargo error
@@ -312,7 +312,7 @@ code`, and the old app window never closes. `spawnTauri()` spawns with
   `beforeDevCommand` + ` -- --port <n>` (Vite's command-line port beats
   `vite.config.ts`; `strictPort` stays on, so it never drifts silently).
   Nothing in the app changes. Output says `port 1420 is in use — using
-  1421`, and the Frontend line shows Vite's own URL. Picked again on
+1421`, and the Frontend line shows Vite's own URL. Picked again on
   every `r`. A `beforeDevCommand` that isn't a plain `npm run <script>`
   can't be given a port, so then it stops with an error naming 1420.
   `chain inspect` is unaffected: its info file is per app
@@ -478,11 +478,8 @@ capability is always compiled: none of them adds a library worth gating.
   build — list it in `chain.capabilities`.
 - Calling a left-out capability rejects `UNSUPPORTED` naming it and how
   to include it: Tauri rejects the unregistered command with `Command x
-  not found`, and `packages/sdk/src/native.ts` turns that into the
+not found`, and `packages/sdk/src/native.ts` turns that into the
   message each capability's wrapper already maps.
-
-Measured on Lazify (request 29), a cold single-arch release build: 392 →
-323 crates, 203 s → 168 s, `Lazify.app` 35 MB → 14 MB.
 
 Nothing in the app changes: `.chain/native` is regenerated on every
 build, so no `chain update` is needed.
@@ -1078,7 +1075,7 @@ build`): the engine against real SQLite. Add a case here for any new
   `SIGINT`/`SIGTERM` (`killTree()`) so an aborted build doesn't leave
   orphaned `rustc`/`cargo` processes.
 - `packages/cli/src/features.ts` — the Cargo features `chain dev`/`chain
-  build` pass: `chain.gpl`, and which optional capabilities a release
+build` pass: `chain.gpl`, and which optional capabilities a release
   build compiles in (detection over `src/`, `chain.capabilities`). The
   same six names gate `crates/core` (`Cargo.toml`, `lib.rs`, `build.rs`),
   `templates/native/Cargo.toml` and `templates/lib.rs`, and
@@ -1151,7 +1148,7 @@ true`, `scope: ["$APPDATA/files/*"]`) and `patchCargoToml()` adds the
   then calls `writeTrackedFiles()`, snapshots `.chain/baseline/`, `npm
 install`, `git init` — skipped, with a `skip` line, when the new folder
   is already inside a work tree (`enclosingRepo()`: `git rev-parse
-  --show-toplevel`), so scaffolding into a monorepo never nests a repo.
+--show-toplevel`), so scaffolding into a monorepo never nests a repo.
 - `packages/cli/src/update.ts` — the one-time `src-tauri` →
   `.chain/native/` migration (see above), then the three-way merge:
   `mergeFile()` (wraps `git merge-file`), `syncTextFile()` (per-file

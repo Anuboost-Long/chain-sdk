@@ -73,6 +73,30 @@ impl Bounds {
     }
 }
 
+/// `BrowserViewCutout` in contract.ts: where the app's page shows through a view.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Cutout {
+    #[serde(flatten)]
+    pub bounds: Bounds,
+    #[serde(default)]
+    pub radius: f64,
+}
+
+impl Cutout {
+    pub fn checked(self) -> Result<Self, BrowserViewError> {
+        self.bounds.checked()?;
+        if !self.radius.is_finite() || self.radius < 0.0 {
+            return Err(BrowserViewError::InvalidArgument(format!("a cutout's radius must be 0 or more, got {}", self.radius)));
+        }
+        Ok(self)
+    }
+
+    /// The radius a box this size can take: at most half its shorter side.
+    pub fn fitted_radius(self) -> f64 {
+        self.radius.min(self.bounds.width / 2.0).min(self.bounds.height / 2.0)
+    }
+}
+
 /// The `floating` option: a window of the view's own, in points.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -549,6 +573,9 @@ mod elsewhere {
     pub fn set_bounds(_id: &str, _bounds: Bounds) -> Result<(), BrowserViewError> {
         unsupported()
     }
+    pub fn set_cutouts(_id: &str, _cutouts: Vec<Cutout>) -> Result<(), BrowserViewError> {
+        unsupported()
+    }
     pub fn set_visible(_id: &str, _visible: bool) -> Result<(), BrowserViewError> {
         unsupported()
     }
@@ -590,7 +617,7 @@ mod elsewhere {
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    answer, close, create, drop_held, go, navigate, reload, remove_rules, remove_script, reply, run_in_frames, set_bounds, set_rules, set_script,
+    answer, close, create, drop_held, go, navigate, reload, remove_rules, remove_script, reply, run_in_frames, set_bounds, set_cutouts, set_rules, set_script,
     floating_supported, picture_in_picture_supported, set_sink, set_visible, state, stop, supported, Create,
 };
 
@@ -668,6 +695,8 @@ mod macos {
         panel: Option<Retained<FloatingPanel>>,
         // The panel's title follows the page's unless `floating.title` fixed it.
         follows_title: bool,
+        // In the app page's coordinates, so they follow setBounds() and page zoom.
+        cutouts: Vec<Cutout>,
     }
 
     /// A session's rules and scripts, put on each of its views.
@@ -920,6 +949,8 @@ mod macos {
     define_class!(
         #[unsafe(super(WKWebView, NSView, NSResponder, NSObject))]
         #[thread_kind = MainThreadOnly]
+        // The cutouts, in the view's own coordinates.
+        #[ivars = RefCell<Vec<NSRect>>]
         struct ChainWebView;
 
         impl ChainWebView {
@@ -928,8 +959,37 @@ mod macos {
                 let _: () = unsafe { msg_send![super(self), willOpenMenu: menu, withEvent: event] };
                 remove_new_window_and_download_items(menu);
             }
+
+            // Nothing here inside a cutout, so AppKit goes on to the app's page under it.
+            #[unsafe(method(hitTest:))]
+            fn hit_test(&self, point: NSPoint) -> *mut NSView {
+                let local = self.convertPoint_fromView(point, unsafe { self.superview() }.as_deref());
+                if self.in_cutout(local) {
+                    return null_mut();
+                }
+                unsafe { msg_send![super(self), hitTest: point] }
+            }
+
+            // WebKit's tracking area reports the pointer over the whole view;
+            // over a cutout the pointer is the app's, so the page's hover and
+            // cursor stay out of it.
+            #[unsafe(method(mouseMoved:))]
+            fn mouse_moved(&self, event: &NSEvent) {
+                if !self.in_cutout(self.convertPoint_fromView(event.locationInWindow(), None)) {
+                    let _: () = unsafe { msg_send![super(self), mouseMoved: event] };
+                }
+            }
         }
     );
+
+    impl ChainWebView {
+        fn in_cutout(&self, point: NSPoint) -> bool {
+            self.ivars().borrow().iter().any(|rect| {
+                let (min, size) = (rect.origin, rect.size);
+                (min.x..min.x + size.width).contains(&point.x) && (min.y..min.y + size.height).contains(&point.y)
+            })
+        }
+    }
 
     // The engine's own menu would open a window or start a download, which
     // a view never does: those items are silently dead, so they go. The
@@ -1275,8 +1335,11 @@ mod macos {
             if options.allow_picture_in_picture && preferences.respondsToSelector(picture_in_picture_selector()) {
                 let _: () = msg_send![&*preferences, _setAllowsPictureInPictureMediaPlayback: true];
             }
-            let webview: Retained<ChainWebView> =
-                msg_send![super(ChainWebView::alloc(mtm).set_ivars(())), initWithFrame: NSRect::ZERO, configuration: &*configuration];
+            let webview: Retained<ChainWebView> = msg_send![
+                super(ChainWebView::alloc(mtm).set_ivars(RefCell::default())),
+                initWithFrame: NSRect::ZERO,
+                configuration: &*configuration
+            ];
             Retained::into_super(webview)
         };
         unsafe {
@@ -1298,7 +1361,7 @@ mod macos {
                     webview.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinYMargin);
                 }
                 superview.addSubview_positioned_relativeTo(&webview, NSWindowOrderingMode::Above, None);
-                place(&page, &webview, *bounds);
+                place(&page, &webview, *bounds, &[]);
                 (None, false)
             }
             Placement::Floating(window) => {
@@ -1328,6 +1391,7 @@ mod macos {
                     frames: Vec::new(),
                     panel,
                     follows_title,
+                    cutouts: Vec::new(),
                 },
             );
         });
@@ -1389,13 +1453,38 @@ mod macos {
     }
 
     // Page CSS pixels → the page's own points (page zoom) → its superview's.
-    fn place(page: &WKWebView, webview: &WKWebView, bounds: Bounds) {
-        let Some(superview) = (unsafe { page.superview() }) else { return };
+    /// `bounds` in the app page's CSS pixels as a rect in `page`'s own coordinates.
+    fn page_rect(page: &WKWebView, bounds: Bounds) -> NSRect {
         let zoom = unsafe { page.pageZoom() };
         let scaled = bounds.in_window(0.0, 0.0, zoom);
         let y = if page.isFlipped() { scaled.y } else { page.bounds().size.height - scaled.y - scaled.height };
-        let rect = NSRect::new(NSPoint::new(scaled.x, y), NSSize::new(scaled.width, scaled.height));
-        webview.setFrame(superview.convertRect_fromView(rect, Some(page)));
+        NSRect::new(NSPoint::new(scaled.x, y), NSSize::new(scaled.width, scaled.height))
+    }
+
+    fn place(page: &WKWebView, webview: &WKWebView, bounds: Bounds, cutouts: &[Cutout]) {
+        let Some(superview) = (unsafe { page.superview() }) else { return };
+        webview.setFrame(superview.convertRect_fromView(page_rect(page, bounds), Some(page)));
+        cut(page, webview, cutouts);
+    }
+
+    /// Masks `cutouts` out of the view's drawing and its hit testing. Both
+    /// are in the view's coordinates, so they're redone whenever it moves.
+    fn cut(page: &WKWebView, webview: &WKWebView, cutouts: &[Cutout]) {
+        let Some(chain_webview) = webview.downcast_ref::<ChainWebView>() else { return };
+        let rects: Vec<NSRect> = cutouts.iter().map(|cutout| webview.convertRect_fromView(page_rect(page, cutout.bounds), Some(page))).collect();
+        let zoom = unsafe { page.pageZoom() };
+        let values: Vec<f64> = rects
+            .iter()
+            .zip(cutouts)
+            .flat_map(|(rect, cutout)| [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height, cutout.fitted_radius() * zoom])
+            .collect();
+        // SAFETY: the WKWebView, alive for this call; `values` holds 5 doubles per cutout.
+        unsafe { chain_view_set_cutouts((webview as *const WKWebView).cast_mut().cast(), values.as_ptr(), cutouts.len()) };
+        *chain_webview.ivars().borrow_mut() = rects;
+    }
+
+    extern "C" {
+        fn chain_view_set_cutouts(view: *mut c_void, values: *const f64, count: usize);
     }
 
     pub fn set_bounds(id: &str, bounds: Bounds) -> Result<(), BrowserViewError> {
@@ -1405,8 +1494,26 @@ mod macos {
             return Err(BrowserViewError::InvalidArgument(format!("view {id} floats in its own window, which the user sizes")));
         }
         if let Some(page) = page {
-            place(&page, &webview, bounds);
+            let cutouts = with(|r| r.views.get(id).map(|view| view.cutouts.clone())).unwrap_or_default();
+            place(&page, &webview, bounds, &cutouts);
         }
+        Ok(())
+    }
+
+    pub fn set_cutouts(id: &str, cutouts: Vec<Cutout>) -> Result<(), BrowserViewError> {
+        let (webview, page, floating) = with(|r| r.views.get(id).map(|view| (view.webview.clone(), view.page.load(), view.panel.is_some())))
+            .ok_or_else(|| not_found(id))?;
+        if floating {
+            return Err(BrowserViewError::InvalidArgument(format!("view {id} floats in its own window, which no app panel covers")));
+        }
+        if let Some(page) = page {
+            cut(&page, &webview, &cutouts);
+        }
+        with(|r| {
+            if let Some(view) = r.views.get_mut(id) {
+                view.cutouts = cutouts;
+            }
+        });
         Ok(())
     }
 
@@ -1943,6 +2050,18 @@ mod tests {
         assert!(!may_show(&url("javascript:alert(1)"), None));
         assert!(matches!(view_url("not a url", None), Err(BrowserViewError::InvalidArgument(_))));
         assert!(matches!(view_url("http://localhost:1420/", Some(&dev)), Err(BrowserViewError::InvalidArgument(_))));
+    }
+
+    #[test]
+    fn cutouts_are_checked_and_their_radius_fits() {
+        let cutout: Cutout = serde_json::from_str(r#"{ "x": 10, "y": 40, "width": 300, "height": 20, "radius": 12 }"#).unwrap();
+        assert_eq!(cutout.bounds, Bounds { x: 10.0, y: 40.0, width: 300.0, height: 20.0 });
+        assert_eq!(cutout.checked().unwrap().fitted_radius(), 10.0);
+        let square: Cutout = serde_json::from_str(r#"{ "x": 0, "y": 0, "width": 40, "height": 40 }"#).unwrap();
+        assert_eq!(square.radius, 0.0);
+        assert!(Cutout { radius: -1.0, ..square }.checked().is_err());
+        assert!(Cutout { radius: f64::INFINITY, ..square }.checked().is_err());
+        assert!(Cutout { bounds: Bounds { width: -1.0, ..square.bounds }, ..square }.checked().is_err());
     }
 
     #[test]
