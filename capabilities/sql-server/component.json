@@ -1,0 +1,18 @@
+{
+  "name": "sql-server",
+  "description": "Owns SQL Server (TDS) connections and sessions for an app and streams query results back as ordered events: result sets, row batches, PRINT/info messages, affected counts and errors, with server-side cancel, lossless types and TLS validation on by default — SQL authentication only.",
+  "status": "draft",
+  "contract": {
+    "semantic": "../../agent-docs/capabilities/sql-server/CONTRACT.md",
+    "structural": "contract.ts"
+  },
+  "platforms": {
+    "macos": "experimental",
+    "windows": "not-started",
+    "linux": "not-planned"
+  },
+  "consumers": [
+    "kbach-studio"
+  ],
+  "generalizable": true
+}
