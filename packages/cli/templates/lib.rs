@@ -110,6 +110,8 @@ fn release_abandoned_work(webview: &tauri::Webview, payload: &tauri::webview::Pa
         chain_core::audio_recorder::cancel();
         folders::release_page(webview);
         browser_view::release_page(webview);
+        #[cfg(feature = "sql-server")]
+        release_sql_server_page(webview);
     }
 }
 
@@ -125,6 +127,168 @@ fn rollback_abandoned_transaction(webview: &tauri::Webview, payload: &tauri::web
             eprintln!("[chain] couldn't roll back an abandoned storage transaction: {}", e.0);
         }
     }
+}
+
+// Bridges the sql-server capability contract (capabilities/sql-server in
+// chain-sdk). chain_core::sql_server owns connections, sessions and the
+// streamed executions; this layer only forwards commands and turns the
+// events it produces into `chain://sql-server-event`. Ids for executions come
+// from JS so its listener can be registered before the request starts, as
+// with process_runner_run. See agent-docs/capabilities/sql-server/CONTRACT.md.
+#[cfg(feature = "sql-server")]
+#[derive(Default)]
+struct SqlServerState(chain_core::sql_server::SqlServer);
+
+// The error crosses the boundary as JSON: code, reason, message, server.
+#[cfg(feature = "sql-server")]
+fn to_sql_server_command_error(e: chain_core::sql_server::SqlServerError) -> String {
+    serde_json::to_string(&e).unwrap_or_else(|_| e.message)
+}
+
+#[cfg(feature = "sql-server")]
+#[tauri::command]
+async fn sql_server_test(
+    state: tauri::State<'_, SqlServerState>,
+    settings: chain_core::sql_server::ConnectionSettings,
+) -> Result<serde_json::Value, String> {
+    match state.0.test(settings).await {
+        Ok(info) => Ok(serde_json::json!({ "ok": true, "info": info })),
+        Err(e) if e.code == "INVALID_ARGUMENT" => Err(to_sql_server_command_error(e)),
+        Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+    }
+}
+
+#[cfg(feature = "sql-server")]
+#[tauri::command]
+async fn sql_server_open_connection(
+    webview: tauri::Webview,
+    state: tauri::State<'_, SqlServerState>,
+    settings: chain_core::sql_server::ConnectionSettings,
+) -> Result<serde_json::Value, String> {
+    let (connection_id, info) = state.0.open_connection(settings, webview.label()).await.map_err(to_sql_server_command_error)?;
+    Ok(serde_json::json!({ "connectionId": connection_id, "info": info }))
+}
+
+#[cfg(feature = "sql-server")]
+#[tauri::command]
+async fn sql_server_close_connection(state: tauri::State<'_, SqlServerState>, connection_id: String) -> Result<(), String> {
+    state.0.close_connection(&connection_id).await.map_err(to_sql_server_command_error)
+}
+
+#[cfg(feature = "sql-server")]
+#[tauri::command]
+async fn sql_server_open_session(state: tauri::State<'_, SqlServerState>, connection_id: String) -> Result<serde_json::Value, String> {
+    let (session_id, database) = state.0.open_session(&connection_id).await.map_err(to_sql_server_command_error)?;
+    Ok(serde_json::json!({ "sessionId": session_id, "database": database }))
+}
+
+#[cfg(feature = "sql-server")]
+#[tauri::command]
+async fn sql_server_close_session(state: tauri::State<'_, SqlServerState>, session_id: String) -> Result<(), String> {
+    state.0.close_session(&session_id).await.map_err(to_sql_server_command_error)
+}
+
+#[cfg(feature = "sql-server")]
+#[tauri::command]
+async fn sql_server_change_database(
+    state: tauri::State<'_, SqlServerState>,
+    session_id: String,
+    database: String,
+) -> Result<serde_json::Value, String> {
+    let database = state.0.change_database(&session_id, &database).await.map_err(to_sql_server_command_error)?;
+    Ok(serde_json::json!({ "database": database }))
+}
+
+#[cfg(feature = "sql-server")]
+#[tauri::command]
+async fn sql_server_start_query(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SqlServerState>,
+    session_id: String,
+    execution_id: String,
+    sql: String,
+    options: Option<chain_core::sql_server::QueryOptions>,
+) -> Result<(), String> {
+    let sink = std::sync::Arc::new(move |event: chain_core::sql_server::QueryEvent| {
+        let _ = app.emit("chain://sql-server-event", event);
+    });
+    state
+        .0
+        .start_query(&session_id, &execution_id, sql, options.unwrap_or_default(), sink)
+        .map_err(to_sql_server_command_error)
+}
+
+#[cfg(feature = "sql-server")]
+#[tauri::command]
+async fn sql_server_cancel_query(state: tauri::State<'_, SqlServerState>, execution_id: String) -> Result<(), String> {
+    state.0.cancel_query(&execution_id).map_err(to_sql_server_command_error)
+}
+
+#[cfg(feature = "sql-server")]
+#[tauri::command]
+async fn sql_server_acknowledge(state: tauri::State<'_, SqlServerState>, execution_id: String) -> Result<(), String> {
+    state.0.acknowledge(&execution_id);
+    Ok(())
+}
+
+// A reloaded page can never close the sessions it opened, so they go with it.
+#[cfg(feature = "sql-server")]
+fn release_sql_server_page(webview: &tauri::Webview) {
+    let server = webview.state::<SqlServerState>().0.clone();
+    let label = webview.label().to_string();
+    tauri::async_runtime::spawn(async move { server.close_owned_by(&label).await });
+}
+
+// Bridges the credentials capability contract (capabilities/credentials in
+// chain-sdk). The secret only ever travels as a command argument or as the
+// result of `credentials_get` to the calling window: never in an event, a log
+// line or an error. See agent-docs/capabilities/credentials/CONTRACT.md.
+struct CredentialsState(chain_core::credentials::Credentials);
+
+fn to_credentials_command_error(e: chain_core::credentials::CredentialsError) -> String {
+    use chain_core::credentials::CredentialsError::*;
+    match e {
+        Unsupported(m) => format!("UNSUPPORTED: {m}"),
+        InvalidArgument(m) => format!("INVALID_ARGUMENT: {m}"),
+        PermissionDenied(m) => format!("PERMISSION_DENIED: {m}"),
+        Unavailable(m) => format!("UNAVAILABLE: {m}"),
+        TimedOut(m) => format!("TIMEOUT: {m}"),
+        Other(m) => m,
+    }
+}
+
+// The store can block on a prompt, so every call stays off the main thread.
+#[tauri::command]
+async fn credentials_available(state: tauri::State<'_, CredentialsState>) -> Result<bool, String> {
+    let credentials = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || credentials.available()).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn credentials_set(state: tauri::State<'_, CredentialsState>, key: String, secret: String) -> Result<(), String> {
+    let credentials = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || credentials.set(&key, &secret))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(to_credentials_command_error)
+}
+
+#[tauri::command]
+async fn credentials_get(state: tauri::State<'_, CredentialsState>, key: String) -> Result<Option<String>, String> {
+    let credentials = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || credentials.get(&key))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(to_credentials_command_error)
+}
+
+#[tauri::command]
+async fn credentials_remove(state: tauri::State<'_, CredentialsState>, key: String) -> Result<(), String> {
+    let credentials = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || credentials.remove(&key))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(to_credentials_command_error)
 }
 
 // Bridges the files capability contract (capabilities/files in
@@ -1546,6 +1710,9 @@ pub fn run() {
             attention::setup(_app);
             browser_view::setup(_app);
             _app.manage(dev_inspector::InspectorState::default());
+            #[cfg(feature = "sql-server")]
+            _app.manage(SqlServerState::default());
+            _app.manage(CredentialsState(chain_core::credentials::Credentials::system(&_app.config().identifier)));
             #[cfg(feature = "chain-dev-inspector")]
             dev_inspector::start(_app.handle().clone());
             Ok(())
@@ -1584,10 +1751,32 @@ pub fn run() {
             folders::folders_delete,
             folders::folders_watch,
             folders::folders_unwatch,
+            credentials_available,
+            credentials_set,
+            credentials_get,
+            credentials_remove,
             #[cfg(feature = "share")]
             share_availability,
             #[cfg(feature = "share")]
             share_show,
+            #[cfg(feature = "sql-server")]
+            sql_server_test,
+            #[cfg(feature = "sql-server")]
+            sql_server_open_connection,
+            #[cfg(feature = "sql-server")]
+            sql_server_close_connection,
+            #[cfg(feature = "sql-server")]
+            sql_server_open_session,
+            #[cfg(feature = "sql-server")]
+            sql_server_close_session,
+            #[cfg(feature = "sql-server")]
+            sql_server_change_database,
+            #[cfg(feature = "sql-server")]
+            sql_server_start_query,
+            #[cfg(feature = "sql-server")]
+            sql_server_cancel_query,
+            #[cfg(feature = "sql-server")]
+            sql_server_acknowledge,
             http_request,
             http_request_bytes,
             agent_server_start,

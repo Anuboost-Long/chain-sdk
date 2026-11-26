@@ -43,6 +43,15 @@ notify = "8"
 # the WezTerm project. MIT.
 portable-pty = "0.9"
 anyhow = "1"
+# sql_server: Chain's fork of tiberius (crates/tiberius, see its CHAIN_FORK.md)
+# over tokio, with rustls (OS certificate store via rustls-native-certs): the
+# native-tls feature fails against SQL Server 2022 on macOS, see
+# agent-docs/capabilities/sql-server/research/MACOS.md. Tauri already builds
+# tokio, so nothing new ships there.
+tiberius = { path = "../tiberius", optional = true, default-features = false, features = ["tds73", "rustls", "sql-browser-tokio"] }
+tokio = { version = "1", optional = true, features = ["net", "time", "sync", "rt", "macros"] }
+tokio-util = { version = "0.7", optional = true, features = ["compat"] }
+futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 # models: SHA-256 of downloads and archive extraction (all MIT/Apache-2.0).
 sha2 = "0.10"
 tar = "0.4"
@@ -61,12 +70,13 @@ sysinfo = { version = "0.37", optional = true, default-features = false, feature
 # bridges, audio codecs, a tokenizer. All on by default (chain dev, the
 # playground, chain-core's tests); `chain build` turns on only the ones the
 # app calls (packages/cli/src/features.ts). Everything else always compiles.
-default = ["speech", "embeddings", "audio-recorder", "vision", "share"]
+default = ["speech", "embeddings", "audio-recorder", "vision", "share", "sql-server"]
 speech = ["dep:symphonia", "dep:opus-decoder", "dep:objc2-speech", "dep:objc2-avf-audio"]
 embeddings = ["dep:tokenizers"]
 audio-recorder = []
 vision = ["dep:objc2-vision", "dep:objc2-image-io"]
 share = []
+sql-server = ["dep:tiberius", "dep:tokio", "dep:tokio-util", "dep:futures-util"]
 # Text-to-speech. Links sherpa-onnx's TTS-enabled build, which includes
 # espeak-ng (GPL-3.0) — so it's off unless an app opts in with package.json
 # "chain": { "gpl": true } (chain dev/build then pass chain-core/tts).
@@ -94,6 +104,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # bindings; SpeechAnalyzer goes through swift/ (build.rs). See
 # agent-docs/capabilities/vision/research/MACOS.md and speech/research/MACOS.md.
 [target.'cfg(target_os = "macos")'.dependencies]
+# credentials: the login keychain. Already built by reqwest's native-tls.
+security-framework = "3"
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-core-foundation = "0.3"

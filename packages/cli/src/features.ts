@@ -4,6 +4,7 @@ import path from 'node:path';
 interface ChainConfig {
 	gpl?: unknown;
 	capabilities?: unknown;
+	panic?: unknown;
 }
 
 function readChainConfig(cwd: string): ChainConfig {
@@ -37,7 +38,7 @@ export function chainCoreFeaturesOrExit(cwd: string): string[] {
 }
 
 /** The capabilities with native weight of their own (sherpa-onnx, Swift
- * bridges, codecs, a tokenizer), by their name on `desktop`, and the app
+ * bridges, codecs, a tokenizer, a TDS driver with TLS), by their name on `desktop`, and the app
  * crate feature that compiles each in (templates/native/Cargo.toml). Every
  * other capability is always compiled. */
 const OPTIONAL_CAPABILITIES: Record<string, string> = {
@@ -46,7 +47,8 @@ const OPTIONAL_CAPABILITIES: Record<string, string> = {
 	embeddings: 'embeddings',
 	audioRecorder: 'audio-recorder',
 	vision: 'vision',
-	share: 'share'
+	share: 'share',
+	sqlServer: 'sql-server'
 };
 
 /** What `chain dev` compiles: everything, so every app shares one dev build cache. */
@@ -140,4 +142,30 @@ export function capabilityFeatures(selection: CapabilitySelection): string[] {
 /** Every optional capability the selection leaves out. */
 export function leftOutCapabilities(selection: CapabilitySelection): string[] {
 	return Object.keys(OPTIONAL_CAPABILITIES).filter((name) => !selection.included.includes(name));
+}
+
+export type PanicStrategy = 'abort' | 'unwind';
+
+/** How a release build treats a Rust panic. An app that compiles in SQL Server
+ * unwinds, so a driver panic ends that one request instead of the whole app and
+ * its unsaved work; every other app aborts (smaller). package.json
+ * "chain.panic" overrides either way. */
+export function panicStrategy(cwd: string): PanicStrategy {
+	const configured = readChainConfig(cwd).panic;
+	if (configured !== undefined) {
+		if (configured !== 'abort' && configured !== 'unwind') {
+			throw new Error('package.json "chain.panic" must be "abort" or "unwind".');
+		}
+		return configured;
+	}
+	return selectCapabilities(cwd).included.includes('sqlServer') ? 'unwind' : 'abort';
+}
+
+export function panicStrategyOrExit(cwd: string): PanicStrategy {
+	try {
+		return panicStrategy(cwd);
+	} catch (error) {
+		console.error(`Error: ${(error as Error).message}`);
+		process.exit(1);
+	}
 }

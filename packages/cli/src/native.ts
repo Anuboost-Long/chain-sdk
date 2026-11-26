@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { panicStrategyOrExit } from './features.js';
 import { nativeProjectDir } from './nativeProject.js';
 import { CHAIN_CORE_GIT_URL, CHAIN_CORE_REV } from './publishMeta.js';
 import { chainRoot, readTemplate } from './scaffold.js';
@@ -176,6 +177,7 @@ export function nativeFiles(cwd: string, identity: AppIdentity): Map<string, str
 				.replace('{{crate}}', identity.crate)
 				.replace('{{lib}}', lib)
 				.replace('{{chainCore}}', chainCoreDependency(cwd))
+				.replace('{{panic}}', panicStrategyOrExit(cwd))
 		],
 		['tauri.conf.json', tauriConf(identity)],
 		['build.rs', readTemplate('build.rs')],

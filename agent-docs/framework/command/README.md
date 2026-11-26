@@ -1183,3 +1183,21 @@ node` shebang line from `bin.ts` into `dist/bin.js` automatically.
   developer has replaced their own).
 - In a scaffolded app: `.chain/baseline/` — the merge ancestor `chain
 update` needs. Don't delete or gitignore it.
+
+## Known gaps
+
+- `chain update` prints a raw `JSON.parse` stack trace when `package.json` still
+  has merge-conflict markers from an earlier update. It should say "resolve the
+  conflict markers in package.json first" (reported by Kbach Studio).
+
+## Panics in release builds (`chain.panic`)
+
+`chain build` generates `.chain/native/Cargo.toml` with `panic = "abort"` in
+`[profile.release]`, so a Rust panic anywhere ends the app. An app that compiles
+in `desktop.sqlServer` gets `panic = "unwind"` instead: the SQL Server driver is
+a third-party TDS parser fed by whatever a server sends, and its executions run
+under a panic guard (`crates/core/src/sql_server/mod.rs`) that turns a panic into
+a `failed` event for that one request, so unsaved tabs survive. Set
+`"chain": { "panic": "abort" | "unwind" }` in `package.json` to choose either way.
+`chain dev` is unaffected (dev builds already unwind). Decision and measured cost:
+`agent-docs/capabilities/sql-server/AGENTS.md`.

@@ -50,7 +50,8 @@ const OPTIONAL_CAPABILITIES: [prefix: string, name: string][] = [
 	['embeddings_', 'embeddings'],
 	['audio_recorder_', 'audioRecorder'],
 	['vision_', 'vision'],
-	['share_', 'share']
+	['share_', 'share'],
+	['sql_server_', 'sqlServer']
 ];
 
 /** Tauri's own rejection for a command the app never registered becomes

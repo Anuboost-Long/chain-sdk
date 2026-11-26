@@ -9,6 +9,7 @@ pub mod attention;
 pub mod audio_recorder;
 pub mod browser;
 pub mod browser_view;
+pub mod credentials;
 pub mod dev_launch;
 pub mod dev_trace;
 #[cfg(feature = "embeddings")]
@@ -39,6 +40,8 @@ pub mod sherpa;
 mod sound;
 #[cfg(feature = "speech")]
 pub mod speech;
+#[cfg(feature = "sql-server")]
+pub mod sql_server;
 pub mod storage;
 pub mod terminal;
 pub mod updates;

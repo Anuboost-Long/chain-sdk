@@ -38,12 +38,16 @@ embeddings = ["chain-core/embeddings"]
 audio-recorder = ["chain-core/audio-recorder"]
 vision = ["chain-core/vision"]
 share = ["chain-core/share"]
+sql-server = ["chain-core/sql-server"]
 
 [profile.release]
 codegen-units = 1
 lto = true
 opt-level = 3
-panic = "abort"
+# "abort" unless the app compiles in desktop.sqlServer, or package.json
+# "chain.panic" says otherwise: with "unwind" a panic in the SQL Server driver
+# ends that request, not the app and its unsaved work.
+panic = "{{panic}}"
 strip = true
 
 # Full debug info for Tauri's ~400 dependencies roughly doubles target/.

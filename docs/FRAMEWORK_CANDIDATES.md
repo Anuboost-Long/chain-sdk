@@ -699,3 +699,56 @@ Not started
 
 Possible package:
 `@chain/sdk` (bundled in core)
+
+## SqlServer
+
+Used by:
+
+- Kbach Studio (real consumer — request 01 in
+  `azure-data-studio/docs/chain-sdk-requests/`)
+
+Generalizable:
+Yes — any app that talks to SQL Server needs sessions that keep temp tables
+and transactions, ordered messages, exact numerics and cancel on the server.
+It knows nothing about SQL editors, `GO` batches or result grids.
+
+Contract:
+Draft (`agent-docs/capabilities/sql-server/CONTRACT.md`,
+`capabilities/sql-server/contract.ts`)
+
+macOS:
+Implemented; verified live against SQL Server 2022 at the `chain-core`
+level (see the matrix note). Not yet exercised in an app window.
+
+Windows:
+Not started. See `agent-docs/capabilities/sql-server/research/WINDOWS.md`.
+
+Possible package:
+Stays in `chain-core` behind the `sql-server` feature; `crates/tiberius`
+is vendored.
+
+## Credentials
+
+Used by:
+
+- Kbach Studio (real consumer — request 02 in
+  `azure-data-studio/docs/chain-sdk-requests/`)
+
+Generalizable:
+Yes — any app that keeps a password or token for the user needs the OS store
+rather than its own file. It handles short text only: no listing, sync or
+sharing.
+
+Contract:
+Draft (`agent-docs/capabilities/credentials/CONTRACT.md`,
+`capabilities/credentials/contract.ts`)
+
+macOS:
+Implemented over the login keychain; unit-tested with a fake store, not yet
+run against the real keychain.
+
+Windows:
+Not started; `UNSUPPORTED`. See `agent-docs/capabilities/credentials/research/WINDOWS.md`.
+
+Possible package:
+Stays in `chain-core`.

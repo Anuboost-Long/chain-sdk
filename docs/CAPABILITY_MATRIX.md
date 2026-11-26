@@ -12,6 +12,8 @@ to see what actually exists vs. what's just planned.
 | Http            | 🧪    | ⏳      | ⏳    | Draft    |
 | AgentServer     | 🧪    | ⏳      | ⏳    | Draft    |
 | ProcessRunner   | 🧪    | ⏳      | ⏳    | Draft    |
+| SqlServer       | 🧪    | ⏳      | ⏳    | Draft    |
+| Credentials     | 🧪    | ⏳      | ⏳    | Draft    |
 | Folders         | 🧪    | ⏳      | ⏳    | Draft    |
 | Terminal        | 🧪    | ⏳      | ⏳    | Draft    |
 | Ports           | 🧪    | ⏳      | ⏳    | Draft    |
@@ -312,3 +314,26 @@ minimum and a real Tab press walked its buttons. Lazify's request 28
 added startup-only `frameRate: "display"`: on a 120 Hz built-in display
 a `chain init` app's page went from 60 to ~117 fps under
 `chain inspect --trace` (144 Hz and 60 Hz displays not measured).
+
+`sql-server` (connections, sessions and streamed queries for SQL Server;
+request 01 from Kbach Studio) runs on `crates/tiberius`, Chain's fork of
+tiberius 0.12.3, with rustls and the OS certificate store. Verified on
+macOS against SQL Server 2022 at the `chain-core` level
+(`crates/core/tests/sql_server_live.rs`: logins, untrusted certificate,
+exact types, PRINT order, server-side cancel, transactions across a cancel,
+row cap, 4-batch window, dropped connection) and the Tauri commands compile
+in the playground; **not yet exercised through a running app window.**
+Windows and Linux are unverified, including the TLS handshake against
+SQL Server (native-tls failed on macOS; see
+`agent-docs/capabilities/sql-server/research/MACOS.md`). Compiled only when
+the app calls `desktop.sqlServer` (feature `sql-server`).
+
+`credentials` (short text secrets in the OS credential store; request 02
+from Kbach Studio) is the macOS login keychain through the
+`security-framework` crate already in the tree. Unit-tested against a fake
+store (argument limits, not-found mapping, idempotent remove, app scoping,
+timeout, no secret in errors); **not yet run against the real keychain**,
+which needs the user's go-ahead because it writes to their login keychain.
+Dev builds are re-prompted for existing items after every rebuild (ad-hoc
+signature). Windows returns `UNSUPPORTED`; Credential Manager is future work
+(`agent-docs/capabilities/credentials/research/WINDOWS.md`).

@@ -7,7 +7,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { capabilityFeatures, leftOutCapabilities, selectCapabilities } from '../dist/features.js';
+import {
+	capabilityFeatures,
+	leftOutCapabilities,
+	panicStrategy,
+	selectCapabilities
+} from '../dist/features.js';
 
 function app(chain, sources = {}) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chain-features-'));
@@ -30,7 +35,7 @@ test('detects desktop.<name> calls in src/, and nothing else', () => {
 	const selection = selectCapabilities(dir);
 	assert.deepEqual(selection, { included: ['audioRecorder', 'vision', 'share'], declared: false });
 	assert.deepEqual(capabilityFeatures(selection), ['audio-recorder', 'vision', 'share']);
-	assert.deepEqual(leftOutCapabilities(selection), ['speech', 'tts', 'embeddings']);
+	assert.deepEqual(leftOutCapabilities(selection), ['speech', 'tts', 'embeddings', 'sqlServer']);
 });
 
 test('speechRecognizer is not desktop.speech', () => {
@@ -55,4 +60,19 @@ test('rejects an unknown name in "chain.capabilities"', () => {
 		/must be a list of: speech, tts/
 	);
 	assert.throws(() => selectCapabilities(app({ capabilities: 'speech' })), /must be a list of/);
+});
+
+test('a release build unwinds only when SQL Server is compiled in, unless package.json says', () => {
+	assert.equal(panicStrategy(app(undefined, { 'src/a.ts': 'desktop.share.show([])' })), 'abort');
+	assert.equal(
+		panicStrategy(app(undefined, { 'src/a.ts': 'desktop.sqlServer.connections' })),
+		'unwind'
+	);
+	assert.equal(panicStrategy(app({ capabilities: ['sqlServer'] })), 'unwind');
+	assert.equal(
+		panicStrategy(app({ panic: 'abort' }, { 'src/a.ts': 'desktop.sqlServer' })),
+		'abort'
+	);
+	assert.equal(panicStrategy(app({ panic: 'unwind' })), 'unwind');
+	assert.throws(() => panicStrategy(app({ panic: 'ignore' })), /chain\.panic/);
 });

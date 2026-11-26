@@ -3,6 +3,7 @@ import { attention } from './attention';
 import { audioRecorder } from './audio-recorder';
 import { browser } from './browser';
 import { browserView } from './browser-view';
+import { credentials } from './credentials';
 import { embeddings } from './embeddings';
 import { files } from './files';
 import { folders } from './folders';
@@ -17,6 +18,7 @@ import { ports } from './ports';
 import { processRunner } from './process-runner';
 import { share } from './share';
 import { speech } from './speech';
+import { sqlServer } from './sql-server';
 import { storage } from './storage';
 import { terminal } from './terminal';
 import { tts } from './tts';
@@ -49,10 +51,12 @@ export const desktop = {
 	audioRecorder,
 	browser,
 	browserView,
+	credentials,
 	embeddings,
 	window: appWindow,
 	pdf,
 	share,
+	sqlServer,
 	updates
 };
 
@@ -300,3 +304,17 @@ export type {
 	ShareAnchor,
 	SharedFile
 } from './contracts/share';
+export type { CredentialsApi } from './contracts/credentials';
+export type {
+	SqlServerApi,
+	SqlServerColumn,
+	SqlServerConnectionInfo,
+	SqlServerConnectionSettings,
+	SqlServerError,
+	SqlServerErrorDetail,
+	SqlServerQueryEvent,
+	SqlServerQueryHandler,
+	SqlServerQueryOptions,
+	SqlServerTestResult,
+	SqlValue
+} from './contracts/sql-server';
