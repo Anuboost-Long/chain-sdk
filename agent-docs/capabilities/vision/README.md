@@ -18,23 +18,31 @@ Linux returns `UNSUPPORTED`.
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
 const bytes = new Uint8Array(await (await fetch(imageUrl)).arrayBuffer());
 const { text, lines } = await desktop.vision.recognizeText(bytes);
 const lowConfidence = lines.filter((line) => line.confidence < 0.5);
 
-await desktop.vision.recognizeText(bytes, { languages: ["fr"], accurate: false });
+await desktop.vision.recognizeText(bytes, { languages: ['fr'], accurate: false });
 await desktop.vision.languages(); // ["en-US", "fr-FR", ...]
 
 // macOS 26+: tables and lists, e.g. from a PDF page rendered to PNG.
 const { paragraphs, tables, lists } = await desktop.vision.recognizeDocument(pagePng);
 for (const table of tables) {
-  for (const row of table.rows) {
-    // row cells in order; a merged cell carries rowSpan/colSpan, like <td>
-  }
+	for (const row of table.rows) {
+		// row cells in order; a merged cell carries rowSpan/colSpan, like <td>
+	}
 }
+
+// macOS: a grayscale PNG, 255 on people, same size as the image.
+const mask = await desktop.vision.segmentPeople(framePng); // fast
+const fine = await desktop.vision.segmentPeople(framePng, { accurate: true });
 ```
+
+`segmentPeople` runs Vision's person-segmentation request; the low-resolution
+mask is stretched smoothly to the image size and encoded as PNG, and returned as
+a raw IPC response.
 
 ## Files to check
 

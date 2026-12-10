@@ -23,7 +23,22 @@ for Phase 15 "OCR".
 - Blocking thread (`spawn_blocking`) — accurate recognition takes
   ~200–500 ms per image.
 
+- **`segmentPeople` (chronos request 09)**: `VNGeneratePersonSegmentationRequest`
+  (macOS 12+), OneComponent8 output, bilinear-stretched to the image size and
+  encoded as grayscale PNG (`png` crate). Fast and accurate map to Vision's
+  Fast and Accurate levels. The mask comes back as a raw IPC response, not JSON.
+
 ## Status
+
+- [x] `segmentPeople`, macOS 26.6 (Apple Silicon): tests for blank image
+      (all-zero, same size, both levels) and invalid bytes; on a real 608x1080
+      frame of a crowded dim room both levels found the people, fast ~14 ms
+      and accurate ~55 ms per frame (release build, in-process, includes
+      decode and PNG encode). Accurate gave softer, less certain values than
+      fast on that frame. Not yet called from a running app through IPC.
+- [ ] `segmentPeople` on Windows (no implementation; `UNSUPPORTED`), Linux, and
+      a path-and-time-range call that writes mask frames (not built: measure
+      the per-frame bytes route first).
 
 - [x] macOS 26.6 (Apple Silicon): `cargo test -p chain-core vision`, a
       probe over PNG/JPEG/WebP/GIF/HEIC/rotated-JPEG/blank/French/non-image
@@ -34,7 +49,7 @@ for Phase 15 "OCR".
   on the module alone — chain-core's bundled SQLite can't cross-compile
   from a Mac), but never run. Checklist in research/WINDOWS.md.
 - [x] `recognizeDocument` (request 23), macOS 26.6: `cargo test -p
-    chain-core vision` runs the real recognizer on a fixture page
+chain-core vision` runs the real recognizer on a fixture page
       (title, paragraph, 4×4 table with a merged header, bullet list), and
       end to end through `desktop.vision` in the playground, including
       `languages: ["en"]`, `INVALID_ARGUMENT` and `UNSUPPORTED` language.
@@ -46,3 +61,9 @@ for Phase 15 "OCR".
 - [ ] Real-world photos (textbook pages, handwriting) — only rendered
       text has been tested.
 - [ ] Contract tests under `capabilities/vision/tests/`.
+
+- macOS: every `performRequests` (segment_people, recognize_text) runs behind
+  one process-wide lock in `crates/core/src/vision.rs`. Concurrent first calls
+  crashed Apple's Vision (SIGSEGV while lazily loading request classes);
+  decoding and mask encoding stay parallel. Test:
+  `concurrent_calls_with_both_quality_levels_do_not_crash`.
