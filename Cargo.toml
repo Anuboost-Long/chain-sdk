@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "apps/playground/src-tauri"]
+members = ["crates/core", "crates/tiberius"]
+exclude = ["apps/playground/.chain/native"]
 
 # Full debug info for Tauri's ~400 dependencies roughly doubles target/
 # (2.5 GB → 1.4 GB measured). Our own code keeps file:line in backtraces.

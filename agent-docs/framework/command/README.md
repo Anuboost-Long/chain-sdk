@@ -41,56 +41,131 @@ desirable, but it means `tauri.conf.json`'s
 build` infinitely. Both patches live in `scaffold.ts` and are applied
 together; don't change one without the other.
 
-`create-tauri-app` also always writes the native project to `src-tauri/`
-— `init` immediately renames that to the hidden `.chain/native/` (see
-below) before any tracked-file patching happens, so a developer scaffolding
-a new app never sees a `src-tauri` folder even transiently.
+`create-tauri-app` also writes a native project to `src-tauri/`; `init`
+deletes it — only create-tauri-app's web side is kept — and generates
+`.chain/native/` from chain-sdk's own templates instead (below), so a new
+app never depends on what `create-tauri-app@latest` happens to output.
 
 After writing every tracked file, `init` also snapshots them into
 `.chain/baseline/` inside the new app — this is what makes `chain update`
-possible later (see below). Commit `.chain/` to the app's own repo; it's
-not build output.
+possible later (see below). Commit `.chain/baseline/`; git ignores
+`.chain/native/` except its `Cargo.lock` (the rules `init`/`update` add).
 
 ### The hidden native project: `.chain/native`
 
 The Tauri/Rust side of an app isn't at the conventional `src-tauri/` —
 it's at `.chain/native/`, dot-prefixed and nested under the same `.chain/`
-directory `.chain/baseline/` already lives in. The reasoning (and the
+directory `.chain/baseline/` already lives in. It remains fully
+generated and Git-ignored apart from its lockfile; `.chain/baseline/`
+continues to hold the update merge ancestor. The reasoning (and the
 Tauri-CLI mechanism that makes it possible) is worth understanding before
 touching any of this:
 
+- **It's generated, like Next.js's `.next`** (mneme request 43).
+  `native.ts`'s `generateNativeProject` writes every file from chain-sdk's
+  templates plus package.json — `Cargo.toml` (`templates/native/Cargo.toml`;
+  chain-core from the same checkout `@chain/sdk`'s `file:` link points
+  at, else the published git rev), `tauri.conf.json` (`tauriConf`),
+  `build.rs`, `src/*.rs`, `capabilities/`, `.gitignore`, and icons (the
+  app's `asset/icons` when it has them). `prepareChainApp` runs it on
+  every `chain dev`, `chain build`, `chain clean` and `chain update`,
+  rewriting only files whose content differs (so Cargo only rebuilds
+  when something changed). A deleted folder comes back; a stale file
+  (newer templates, a moved checkout) or a broken one (bad TOML,
+  conflict markers) is overwritten. Nothing is merged, so nothing can
+  conflict. The same chain-sdk and package.json always give the same
+  project.
+- **The app's identity lives in package.json `"chain.app"`**: `name`
+  (productName) and `identifier`. `pinAppIdentity` writes them the first
+  time — from the existing native project's `tauri.conf.json` if there is
+  one, else `package.json`'s name and `dev.chain.<name>` — so the
+  identifier, which decides the app's data folder (`resolveDbPath`),
+  can't drift. The version is package.json's `version`; the crate name
+  comes from package.json's `name`, so the shared dev cache stays
+  incremental.
+- **Only `Cargo.lock` is the app's.** `ensureGitignore` replaces a
+  blanket `.chain/` rule with `/.chain/native/*` + `!/.chain/native/Cargo.lock`
+  (plus `/.cached/`, `/release/` and `/release-updates/`; an older
+  `/released/` line is replaced),
+  so the lock (pinned crate versions) and `.chain/baseline/` are
+  committed and everything generated isn't. Chain never touches the git
+  index: an app that already tracked its native files untracks them once
+  (`git rm -r --cached .chain/native && git add .chain/native/Cargo.lock`),
+  or every regenerated file shows as a diff.
 - `crates/core` holds the real native logic; a scaffolded app's own
-  `.chain/native/src/lib.rs` is just a thin generated wrapper `chain
-update` regenerates (see `templates/lib.rs`) — there's rarely a reason
-  for an app developer to open it, so it's hidden the way `node_modules`
-  is, not deleted or excluded from git.
+  `.chain/native/src/lib.rs` is a thin generated wrapper (see `templates/lib.rs`).
+  It is visible for easy inspection, but edits there are overwritten.
 - This only works because `@tauri-apps/cli` (v2.0.4+) does **not**
   hardcode the `src-tauri` name: it fast-checks
   `$CWD/src-tauri/tauri.conf.json`, then falls back to a tree walk — and
   it reads a `TAURI_APP_PATH` env var that points it at an arbitrary
   native-project directory instead. `nativeProject.ts`'s `tauriEnv()` sets
-  `TAURI_APP_PATH` to `.chain/native`'s absolute path on every spawn — see
+  `TAURI_APP_PATH` to `.chain/native/`'s absolute path on every spawn — see
   its own comment, and `@tauri-apps/cli`'s `CHANGELOG.md` around v2.0.4
   ("Support custom project directory structure...") if you need to verify
   this against a newer Tauri CLI version later.
-- `.chain/native/` sits two levels under the app root (`.chain/native/`
-  vs. the old one-level `src-tauri/`) — the only content difference this
-  causes is `tauri.conf.json`'s `frontendDist`, which is `"../../dist"`
-  instead of `"../dist"` (`patchTauriConf` in `scaffold.ts`).
+- `.chain/native/` sits two levels under the app root, so its
+  `tauri.conf.json` uses `"../../dist"` for
+  `frontendDist` (`tauriConf` in `native.ts`).
   `beforeDevCommand`/`beforeBuildCommand` stay plain strings (`"npm run
 dev:web"`) unchanged — `npm run` itself walks up looking for the
   nearest `package.json` regardless of the cwd it's invoked from, so the
-  extra nesting level doesn't matter there.
+  native directory doesn't matter there.
 - Running `tauri dev`/`tauri build` directly (bypassing `chain`) won't
-  find `.chain/native` — `TAURI_APP_PATH` is what makes it discoverable,
+  find `.chain/native/` — `TAURI_APP_PATH` is what makes it discoverable,
   and only `chain dev`/`chain build` set it. This is intentional: it's
   the enforcement mechanism, not just documentation, that keeps the
   native project effectively "chain-owned."
-- **Migrating an existing app** (one still on the old `src-tauri/`
-  layout): `chain update` does this automatically as a one-time step
-  before its normal tracked-file loop — see its section below. A plain
-  `fs.renameSync` (same filesystem) preserves the Cargo `target/` build
-  cache, so migrating doesn't trigger a full rebuild.
+- **Migrating an existing app:** `prepareChainApp` renames a native
+  project in `released/`, `native/`, or `src-tauri/` (whichever holds a
+  `Cargo.toml`) to `.chain/native/` once, before generating — a plain
+  `fs.renameSync` keeps its `Cargo.lock`, and its identifier is pinned
+  from its `tauri.conf.json`. Its `target/` then moves to `.cached/`
+  (only if it holds more than the dev inspector's
+  `chain-inspector.json`, and only if `.cached/` doesn't exist yet).
+  An app that shipped into `released/` (no `Cargo.toml` there) gets it
+  renamed to `release/`, its `updates/` moved out to `release-updates/`
+  first, unless `release/` already exists. Entries of a flat `release/`
+  (from before the per-architecture folders) move into the folder their
+  installer's name implies (`splitFlatRelease`), else the host's.
+- **`release/` is only what ships** (`collectRelease` in `build.ts`).
+  Tauri never empties its bundle folders, so `clearBundles` deletes this
+  build's `bundle/` before Tauri runs — otherwise a bundle from an earlier
+  build or app name would ship again. After a successful build only this
+  build's folder, `release/<os>-<arch>/` (`releaseFolder`: `macos-arm64`,
+  `macos-x64`, `macos-universal`, `windows-x64`, …; the host's without
+  `--target`), is emptied, and it gets the
+  `.app`/`.dmg`/`.msi`/`.exe`/`.deb`/`.rpm`/`.AppImage` entries of each
+  Tauri bundle folder under `.cached/[<triple>/]<release|debug>/bundle/`.
+  `.app` copies keep their symlinks (`verbatimSymlinks`). Helper files
+  such as `bundle_dmg.sh` and the updater's `.app.tar.gz` stay in the cache.
+- **`--target macos-all`** is Chain's, not Tauri's: `targetRuns` turns it
+  into three `tauri build`s, universal first, then `aarch64-apple-darwin`
+  and `x86_64-apple-darwin`. The universal build compiles both thin
+  architectures into the same `.cached`, so the next two recompile only
+  the app's own crate (its config differs) and bundle; they also skip `beforeBuildCommand` (`--config
+build.beforeBuildCommand: null`), since the frontend is identical. With
+  `chain.updates`, the thin builds' feed entries replace the universal
+  archive for their platform key, so updates stay small.
+- **The build cache is `.cached/`** (`buildCacheDir`): `chain build`
+  sets `CARGO_TARGET_DIR` to it unless the developer set their own.
+  `"chain": { "cache": false }` in package.json (`keepsBuildCache`; any
+  other non-boolean value is an error) deletes `.cached/` after every
+  build, passed or failed, so each build compiles from scratch. A
+  developer's own `CARGO_TARGET_DIR` is never deleted. `chain dev`'s
+  shared cache (below) ignores this setting.
+- **Build scripts that ran before the move:** Cargo doesn't rerun a
+  build script when its target dir moves, but files the script wrote
+  into its `out/` keep absolute paths into the old location (Tauri's
+  plugin permission lists). A dependent build script that reruns then
+  fails with "failed to read plugin permissions … (os error 2)" (lazify
+  request 24). Each run's `build/<pkg>-<hash>/root-output` records the
+  `out/` it ran with, so every `prepareChainApp` calls
+  `dropRelocatedBuildScriptRuns()` on `.cached/`: in each profile (`.cached/<profile>`
+  and `.cached/<triple>/<profile>`) it deletes runs whose `root-output`
+  isn't their own `out/`, plus their `.fingerprint/<pkg>-<hash>`, and
+  Cargo reruns just those scripts. It checks on every run, so apps
+  already moved recover too. The rest of the cache is left alone.
 
 ### `chain dev` — run the dev server behind condensed, branded output
 
@@ -100,7 +175,7 @@ the trap called out above, this is the same script slot). Instead of
 showing raw `tauri dev` output (cargo's `Compiling` spam, Vite's banner,
 Tauri CLI's own `Info` lines all interleaved), `chain dev` spawns
 `node_modules/.bin/tauri dev` itself (with `TAURI_APP_PATH` pointed at
-`.chain/native`, see above), captures its stdout/stderr, and prints
+`.chain/native/`, see above), captures its stdout/stderr, and prints
 condensed, colored status lines (`Frontend`/`Native`, each with a ● ready
 / ✘ error / → building glyph) as a normal scrolling log — the same
 relationship `expo start` has to Metro's raw bundler output.
@@ -126,7 +201,7 @@ costs ~1.1 GB and a second app adds ~250 MB (and built in 3 s, not 30 s).
 It's a pure cache — deleting it only costs a rebuild. Two apps building at
 once wait on Cargo's lock ("Blocking waiting for file lock") rather than
 corrupting anything. `chain build` deliberately doesn't share it, so
-release bundles still land in the app's own `.chain/native/target/release/bundle`.
+release bundles still land in the app's own `.cached/release/bundle` (copied to `release/`).
 The shared dir is also why the dev inspector's info file is no longer
 located relative to the running binary (see `chain inspect` below).
 
@@ -158,11 +233,28 @@ instead of depending on real terminal emulation:
   prints red, counts as an error and flips `Native` to ✘ even after a
   `Finished` (a bundling failure happens after cargo is done);
   `^\s*Warn\s` prints yellow. Both are single-line banners, so they
-  don't open a diagnostic block. Every error line is kept in
-  `state.lastErrorLine` for `printFailureSummary()`.
-- When `tauri dev` exits non-zero, `printFailureSummary()` prints a red
-  `✘ tauri dev failed (exit N).` line and repeats the last error line
+  don't open a diagnostic block. The last `error:` and the rest of its
+  message are kept in `state.errorMessage` for `printFailureSummary()`
+  (lazify request 24 follow-up): collecting goes on past a blank line —
+  Cargo often puts the reason there (`package … depends on chain-core
+with feature dev but chain-core does not have that feature`) — and
+  stops at a Tauri banner or, outside the block, at the next diagnostic
+  or `Compiling`/`Finished`/`Running`. A Tauri `Error` banner is kept
+  only if nothing came before it, because it only wraps the Cargo error
+  that caused the failure.
+- When `tauri dev`/`tauri build` exits non-zero, `printFailureSummary()`
+  prints a red `✘ … failed (exit N).` line, the error's headline, and the
+  last 8 lines of its message (`…` when it skipped some: a build
+  script's error carries its whole stdout, and the cause is at the end),
   before the usual `── tauri dev exited ──` line.
+- **A rebuilt CLI under a running `chain dev`** (`buildStamp()` in
+  `staleBuild.ts`, the newest `dist/**/*.js` mtime, taken at start): a
+  rebuild only reaches new processes, so `r` would restart Tauri with
+  the old feature names and templates still in memory (lazify hit
+  `chain-core/dev` after its rename to `dev-trace`). When the stamp
+  changed, `r` prints "chain's CLI was rebuilt since this chain dev
+  started — quit (q) and run chain dev again" instead of restarting, and
+  a failed exit adds the same line.
 - Colors are only emitted when `process.stdout.isTTY`; keyboard shortcuts
   (`r` restart, `v` toggle raw passthrough, `q`/Ctrl+C quit — kills the
   child, restores stdin) only attach when `process.stdin.isTTY`. Without
@@ -170,6 +262,14 @@ instead of depending on real terminal emulation:
   the same condensed log and exits with the child's own exit code when
   `tauri dev` exits — there's no separate "non-interactive fallback" path
   to keep in sync with the normal one.
+- **`r` regenerates `.chain/native` first** (`prepareChainApp`, as at
+  start), so package.json's `"chain"` settings, chain-sdk's templates and
+  a `chain update` from another terminal all reach the restarted app
+  (lazify follow-up). Everything else `spawnTauri()` needs — permissions,
+  features, read-only folders, the dev port — is already re-read on each
+  spawn. If regenerating throws (broken package.json), it says so and
+  waits for the next `r`. What `r` can't pick up — the CLI's own code —
+  gets the "rebuilt" line above instead.
 - A `generation` counter bumped on every (re)spawn guards `r`-restart:
   it stops a just-killed child's late stdout/exit events from clobbering
   the freshly restarted state.
@@ -196,6 +296,27 @@ code`, and the old app window never closes. `spawnTauri()` spawns with
   terminate immediately, which skips `killChildTree()` and orphans the
   detached `tauri`/Vite/app process tree exactly like the bug the
   process-group kill above was written to fix.
+- **When the tauri child exits on its own, its group is signalled too.**
+  A failed start (lazify's first `chain dev`: `beforeDevCommand` exited
+  non-zero) could leave Vite and app processes behind holding the port;
+  the child's `exit` handler sends `SIGTERM` to its process group
+  (POSIX) before reporting the exit.
+- **A taken port 1420 moves this run to the next free one** (lazify
+  request 13: two Chain apps in development at once — an app and
+  mneme, or the playground). The template pins Vite to 1420 with
+  `strictPort` and `tauri.conf.json`'s `devUrl` to the same port, so
+  `freeDevPort()` (`src/devPort.ts`) checks 1420 up on both `127.0.0.1`
+  and `::1` — Vite listens on `localhost`, which on macOS is `::1`, so
+  a check on IPv4 alone reported a held 1420 as free — and, when it isn't
+  1420, `spawnTauri()` passes `tauri dev --config` with that `devUrl` and
+  `beforeDevCommand` + ` -- --port <n>` (Vite's command-line port beats
+  `vite.config.ts`; `strictPort` stays on, so it never drifts silently).
+  Nothing in the app changes. Output says `port 1420 is in use — using
+1421`, and the Frontend line shows Vite's own URL. Picked again on
+  every `r`. A `beforeDevCommand` that isn't a plain `npm run <script>`
+  can't be given a port, so then it stops with an error naming 1420.
+  `chain inspect` is unaffected: its info file is per app
+  (`.chain/native/target/`) and its own port is ephemeral.
 - Extra args after `chain dev` are forwarded to `tauri dev` as-is (e.g.
   a scripted `chain dev -- --release`, though scaffolded apps don't need
   this).
@@ -308,14 +429,60 @@ closing line: green `● Build finished` on success, or red
 e.g. Tauri's `Error failed to build app: Target x86_64-apple-darwin is
 not installed …` when a `--target` triple's Rust target is missing.
 
+**Updates and signing.** With package.json `"chain.updates"`, `chain
+build` also signs and publishes the app's update
+(`agent-docs/capabilities/updates/`): it needs `CHAIN_UPDATE_KEY` (the
+private key `chain updates key <file>` made, outside the app;
+`CHAIN_UPDATE_KEY_PASSWORD` if it has one), turns on Tauri's updater
+archive, and writes `<Name>_<version>_<arch>.app.tar.gz`, its `.sig` and
+`latest.json` to `release-updates/` (apart from the app, and outside
+`.cached` so a cleared cache keeps the feed) — builds of one version
+for different `--target`s add up in one feed. `--notes <file>` puts
+release notes in the feed. Independently, `CHAIN_SIGNING_IDENTITY` signs
+the app with a keychain code-signing identity instead of ad-hoc, which
+is what keeps macOS permissions across updates.
+
 ### GPL opt-in — `package.json` "chain.gpl"
 
 `"chain": { "gpl": true }` makes `chain dev`/`chain build` add
 `--features chain-core/tts` (`src/features.ts`), which links sherpa-onnx's
 TTS build including espeak-ng (GPL-3.0) and turns on `desktop.tts`. The
 app's releases then carry GPL-3.0 obligations. Absent or `false`: no GPL
-code. Any other value fails the run. See
+code. Any other value fails the run. `chain build` adds it only when the
+build includes `desktop.tts` (next section). See
 `agent-docs/capabilities/models/research/LICENSING.md`.
+
+### Only the capabilities the app calls — `package.json` "chain.capabilities"
+
+Six capabilities carry native weight of their own: `speech` (sherpa-onnx,
+the Swift SpeechAnalyzer bridge, symphonia + opus-decoder, Apple's Speech
+framework), `tts` (speech's engine plus the GPL voices), `embeddings`
+(sherpa-onnx's ONNX Runtime, tokenizers), `audioRecorder` (SpeexDSP, the
+Swift Core Audio recorder), `vision` (Vision/ImageIO bindings and bridge)
+and `share` (its Swift bridge). Each is a chain-core Cargo feature (all
+on by default, for chain-core's own tests and the playground) and a
+feature of the generated app crate (`templates/native/Cargo.toml`), and
+the template `lib.rs` registers its commands only with that feature.
+sherpa-onnx is linked only with `speech` or `embeddings`. Every other
+capability is always compiled: none of them adds a library worth gating.
+
+- `chain build` compiles in the ones `src/` calls as `desktop.<name>`
+  (any `.ts`/`.tsx`/`.js`/`.jsx`/`.vue`/`.svelte` file, `node_modules` and
+  dot folders skipped — `src/features.ts`), and prints what it leaves out.
+- `"chain": { "capabilities": ["speech", "share"] }` replaces detection
+  with exactly that list — for a call detection can't see (another
+  package, a computed name), or to leave out a false hit. `[]` leaves all
+  six out; an unknown name fails the run.
+- `chain dev` compiles all six, so every app shares one dev build cache.
+  A call that works in dev but isn't detected only fails in the release
+  build — list it in `chain.capabilities`.
+- Calling a left-out capability rejects `UNSUPPORTED` naming it and how
+  to include it: Tauri rejects the unregistered command with `Command x
+not found`, and `packages/sdk/src/native.ts` turns that into the
+  message each capability's wrapper already maps.
+
+Nothing in the app changes: `.chain/native` is regenerated on every
+build, so no `chain update` is needed.
 
 ### macOS 12 minimum and the app `build.rs`
 
@@ -340,7 +507,8 @@ An app declares OS permissions in its own `package.json`, never in
   "permissions": {
     "microphone": "Why the app records audio.",
     "speechRecognition": "Why the app transcribes audio.",
-    "systemAudio": "Why the app records what the computer plays."
+    "systemAudio": "Why the app records what the computer plays.",
+    "appleEvents": "Why the app scripts other apps, such as Finder."
   }
 }
 ```
@@ -348,15 +516,38 @@ An app declares OS permissions in its own `package.json`, never in
 Each value is the sentence the OS prompt shows. On every run, `chain dev`
 and `chain build` (`src/permissions.ts`) write `.chain/native/Info.plist`
 with the matching `NS…UsageDescription` keys (Tauri embeds it in the dev
-binary and merges it into the bundle) and, for `microphone`,
-`.chain/native/Entitlements.plist` with
-`com.apple.security.device.audio-input`, which `chain build` passes to
+binary and merges it into the bundle) and, for `microphone` and
+`appleEvents`, `.chain/native/Entitlements.plist` with
+`com.apple.security.device.audio-input` /
+`com.apple.security.automation.apple-events`, which `chain build` passes to
 `tauri build` as a `--config` override. Both files are marked GENERATED
 and removed when nothing is declared; a hand-written `Info.plist` is left
 alone with a warning. An unknown key fails the run. Changing a
 declaration needs no `chain update`. `systemAudio` becomes
-`NSAudioCaptureUsageDescription` and needs no entitlement. See
+`NSAudioCaptureUsageDescription` and needs no entitlement. `appleEvents`
+becomes `NSAppleEventsUsageDescription` — macOS only shows the one-time
+Automation prompt (e.g. for `osascript` driving Finder through
+`process-runner`) when it is declared; without it the event can be
+silently refused. See
 `agent-docs/capabilities/microphone/`, `speech/` and `audio-recorder/`.
+
+### Read-only folders — `package.json` "chain.readOnlyFolders"
+
+Folders the app may read without the user picking them (another tool's
+data, such as `~/.claude/projects`), for `desktop.folders`:
+
+```json
+"chain": { "readOnlyFolders": ["~/.claude/projects", "~/.codex/sessions"] }
+```
+
+Each entry is a folder or a single file (e.g. `~/.claude.json`), is
+absolute or starts with `~/`, and may not contain `..`;
+anything else fails the run (`src/readOnlyFolders.ts`). `tauriEnv()` in
+`src/nativeProject.ts` passes the list to `tauri dev`/`tauri build` as
+`CHAIN_READ_ONLY_FOLDERS` (always set, even to `[]`, so Cargo rebuilds
+when it changes), and `.chain/native/src/folders.rs` compiles it in with
+`option_env!`. Changing it needs no `chain update`. See
+`agent-docs/capabilities/folders/`.
 
 ### Permission prompts under `chain dev`
 
@@ -402,16 +593,13 @@ whatever the developer built since `init`. `chain update` instead does a
 proper three-way merge, the same mechanism git itself uses for merge
 conflicts.
 
-**Before any of that**, `update()` runs a one-time migration: if
-`src-tauri/` exists and `.chain/native/` doesn't, it moves the whole
-directory with `fs.renameSync` (same filesystem — cheap, and it carries
-the Cargo `target/` build cache along instead of forcing a full rebuild),
-plus `.chain/baseline/src-tauri` → `.chain/baseline/.chain/native` if a
-baseline snapshot already exists. After that, the normal loop below runs
-against the new `.chain/native/...` paths exactly as it would for any
-other tracked-file change — a developer's own edits to, say,
-`tauri.conf.json`'s window size survive the merge the same way any other
-non-overlapping customization would.
+**The merge covers the app's side only.** `.chain/native/` isn't merged:
+`update` deletes any old `.chain/baseline/.chain/native` (or
+`.chain/baseline/src-tauri`) snapshot, merges the app-side files below,
+then calls `prepareChainApp`, which regenerates the native project (see
+"The hidden native project"). It works with no `.chain/native/` and no
+`.chain/baseline` at all — any package.json with a `"chain"` block or
+`@chain/cli` counts as a Chain app (`isChainApp`).
 
 - **baseline** = `.chain/baseline/<path>`, a snapshot of what the file
   looked like right after the last `init`/`update` — the merge ancestor.
@@ -454,6 +642,19 @@ the app's _current_ files as the starting baseline, changes nothing, and
 explains that future runs will merge properly from that point on (there's
 no way to reconstruct what the original template looked like, so a real
 merge on that first run isn't possible).
+
+**A stale CLI build refuses to init or update.** In a chain-sdk checkout
+(`npm link`) the `chain` command runs the compiled `dist/`, but reads
+`templates/` live. So after a change to `src/`, such as a new
+`TRACKED_FILES` entry in `scaffold.ts`, an unrebuilt CLI pairs new
+templates with the old file list. That really happened: an update merged
+a `lib.rs` naming a new module and never created the module's file. On
+every command, `staleSources()` (`src/staleBuild.ts`) compares each
+`src/**/*.ts` with its `dist/` file. If any is newer or was never built,
+`init` and `update` exit 1 naming them and the rebuild command
+(`npm run build` in `packages/cli`), and every other command prints the
+same as a warning. An npm-installed CLI ships no `src/`, so it's never
+checked there.
 
 ### `chain inspect` — dev-only automation bridge
 
@@ -754,20 +955,22 @@ build caches only grow. Driven by mneme's request 15 (its `.chain/`
 reached 6.2 GB, 1.7 GB of it stale duplicate hashes).
 
 - **`chain clean`** (inside an app) runs `cargo clean` on
-  `.chain/native/Cargo.toml` twice: once without `CARGO_TARGET_DIR`
-  (removes the app's own `.chain/native/target` — release builds from
-  `chain build`), and once as `cargo clean -p <package>` against the
+  `.chain/native/Cargo.toml` twice: once with `CARGO_TARGET_DIR` set to
+  `.cached` (the app's release build cache from `chain build`; the built
+  app in `release/` stays), and once as `cargo clean -p <package>` against the
   shared dev cache (see "Shared build cache"), which drops only this
   app's own crate and keeps the compiled dependencies other Chain apps
   reuse. The package name comes from the manifest's first `name =`.
 - **`chain clean --all`** deletes the whole shared dev cache
   (`fs.rmSync`) — every Chain app's next `chain dev` recompiles its
   dependencies once. Runs from anywhere.
-- **Size hint:** `chain dev` (for the shared cache, at startup) and
-  `chain build` (for the app's own target, after a successful build)
-  print one gray line when the cache is over 8 GB, naming the command to
-  run. Nothing is ever deleted unless the developer runs `chain clean`
-  (request 15 asked for exactly that).
+- **Automatic limit:** at 8 GB, `chain dev` clears the shared dev cache
+  before starting, and `chain build` clears the app's own release cache
+  after a successful build. Both use `cargo clean`, so they wait for an
+  in-progress Cargo build rather than deleting its files. The next native
+  build recompiles; this trades a rare slower start for a bounded cache.
+  A developer-set `CARGO_TARGET_DIR` is never cleaned automatically.
+  `chain clean` remains available when you want to reclaim space sooner.
 - `cargo` is run from rustup's own location (`$CARGO_HOME/bin` or
   `~/.cargo/bin`) when present, falling back to `PATH` for non-rustup
   installs.
@@ -823,6 +1026,7 @@ If `chain update` reports a conflict, resolve the `<<<<<<< / ======= /
   (`init`, `dev`, `build`, `inspect`, `update`, `migration`, `database`,
   `clean`, `doctor`, `--help`, `--version`, unknown-command and no-args handling).
   Start here for anything about how a flag or subcommand is recognized.
+- `packages/cli/src/staleBuild.ts` — the stale-build check `bin.ts` runs first
 - `packages/cli/src/migration.ts` — `chain migration add/remove/list/
 script/check`: rename detection (`--rename-*` flags, then prompts),
   `latestModel()` (the snapshot `add` diffs against), `migrationStatus()`.
@@ -839,10 +1043,10 @@ build`): the engine against real SQLite. Add a case here for any new
   kind of schema change before supporting it.
 - `packages/cli/src/nativeProject.ts` — shared by `dev.ts`/`build.ts`/
   `inspect.ts`/`database.ts`: `resolveTauriBin()`, `nativeProjectDir()`
-  (`.chain/native`), `checkChainApp()` (the "doesn't look like a Chain
+  (`.chain/native/`), `checkChainApp()` (the "doesn't look like a Chain
   app" / "still on src-tauri, run `chain update`" errors), `tauriEnv()`
   (sets `TAURI_APP_PATH` — this is _the_ mechanism that makes
-  `.chain/native` discoverable to Tauri's CLI, see the section above),
+  `.chain/native/` discoverable to Tauri's CLI, see the section above),
   `inspectorInfoPath()` (where `chain inspect` finds the running bridge's
   port+token), `sharedDevTargetDir()` (`chain dev`'s cross-app Cargo
   build cache), `resolveDbPath()` (where `chain database` finds `app.db` —
@@ -856,6 +1060,9 @@ build`): the engine against real SQLite. Add a case here for any new
   condensed-output state/types, `processLine()`, `maybePrintStatus()`,
   `makeColor()`. Change cargo/Vite/Tauri-CLI output parsing here, not in
   either command file, or the two commands will drift.
+- `packages/cli/src/devPort.ts` (tests: `test/devPort.test.mjs`) —
+  `chain dev`'s free-port choice and the `--config` that hands it to
+  Vite and the window.
 - `packages/cli/src/dev.ts` — `chain dev`: spawns `tauri dev` via the
   shared helpers above and handles the `r`/`v`/`q` keys and the
   restart/quit process-tree-kill logic (`killChildTree()`, the
@@ -867,6 +1074,13 @@ build`): the engine against real SQLite. Add a case here for any new
   completion, no restart/quit keys), but still process-group-kills on
   `SIGINT`/`SIGTERM` (`killTree()`) so an aborted build doesn't leave
   orphaned `rustc`/`cargo` processes.
+- `packages/cli/src/features.ts` — the Cargo features `chain dev`/`chain
+build` pass: `chain.gpl`, and which optional capabilities a release
+  build compiles in (detection over `src/`, `chain.capabilities`). The
+  same six names gate `crates/core` (`Cargo.toml`, `lib.rs`, `build.rs`),
+  `templates/native/Cargo.toml` and `templates/lib.rs`, and
+  `packages/sdk/src/native.ts` maps their command prefixes for the
+  left-out error — a new heavy capability goes in all of them.
 - `packages/cli/src/inspect.ts` — `chain inspect`: waits for the info file,
   connects, and runs a serialized `for await...of` REPL over the readline
   interface (plain `repl.on("line", async ...)` would race ahead of a
@@ -907,7 +1121,7 @@ build`): the engine against real SQLite. Add a case here for any new
   versioned `@chain/cli` devDependency that makes them resolvable locally
   (see "Publishing" above). `patchCargoToml`'s `chain-core` git dependency
   and `patchTauriConf()`'s `frontendDist` are both specific to
-  `.chain/native`, not `src-tauri` — see the depth note above before
+  `.chain/native/`, not `src-tauri` — see the layout note above before
   changing either. `patchTauriConf()` also sets `app.security.assetProtocol` (`enable:
 true`, `scope: ["$APPDATA/files/*"]`) and `patchCargoToml()` adds the
   `"protocol-asset"` Cargo feature to the `tauri` dependency — both
@@ -932,9 +1146,11 @@ true`, `scope: ["$APPDATA/files/*"]`) and `patchCargoToml()` adds the
 - `packages/cli/src/init.ts` — runs `create-tauri-app` (which still
   writes `src-tauri/`), immediately renames that to `.chain/native/`,
   then calls `writeTrackedFiles()`, snapshots `.chain/baseline/`, `npm
-install`, `git init`.
+install`, `git init` — skipped, with a `skip` line, when the new folder
+  is already inside a work tree (`enclosingRepo()`: `git rev-parse
+--show-toplevel`), so scaffolding into a monorepo never nests a repo.
 - `packages/cli/src/update.ts` — the one-time `src-tauri` →
-  `.chain/native` migration (see above), then the three-way merge:
+  `.chain/native/` migration (see above), then the three-way merge:
   `mergeFile()` (wraps `git merge-file`), `syncTextFile()` (per-file
   merge decision tree), `syncIconDir()` (binary hash-compare), and the
   no-baseline bootstrap path.
@@ -967,3 +1183,21 @@ node` shebang line from `bin.ts` into `dist/bin.js` automatically.
   developer has replaced their own).
 - In a scaffolded app: `.chain/baseline/` — the merge ancestor `chain
 update` needs. Don't delete or gitignore it.
+
+## Known gaps
+
+- `chain update` prints a raw `JSON.parse` stack trace when `package.json` still
+  has merge-conflict markers from an earlier update. It should say "resolve the
+  conflict markers in package.json first" (reported by Kbach Studio).
+
+## Panics in release builds (`chain.panic`)
+
+`chain build` generates `.chain/native/Cargo.toml` with `panic = "abort"` in
+`[profile.release]`, so a Rust panic anywhere ends the app. An app that compiles
+in `desktop.sqlServer` gets `panic = "unwind"` instead: the SQL Server driver is
+a third-party TDS parser fed by whatever a server sends, and its executions run
+under a panic guard (`crates/core/src/sql_server/mod.rs`) that turns a panic into
+a `failed` event for that one request, so unsaved tabs survive. Set
+`"chain": { "panic": "abort" | "unwind" }` in `package.json` to choose either way.
+`chain dev` is unaffected (dev builds already unwind). Decision and measured cost:
+`agent-docs/capabilities/sql-server/AGENTS.md`.

@@ -54,7 +54,7 @@ Read order for a task in this capability:
   custom-Tauri-command approach (not a Tauri filesystem plugin).
 - Byte payloads cross the Tauri IPC boundary as a plain JSON array of
   numbers (`Vec<u8>` Rust-side) — confirmed empirically that
-  `JSON.stringify` on a raw `Uint8Array` produces an *object* with
+  `JSON.stringify` on a raw `Uint8Array` produces an _object_ with
   numeric string keys, not a JSON array, so `files.ts` explicitly does
   `Array.from(bytes)` before `invoke()`; skipping that step would silently
   fail to deserialize into `Vec<u8>` on the Rust side.
@@ -100,7 +100,7 @@ Implemented and verified for real on macOS:
   `apps/playground`.
 - Propagated to `mneme` via `chain update` itself — `.chain/native/src/lib.rs`
   picked up the four new commands with no conflicts; a second `chain
-  update` afterward correctly reported "Already up to date."
+update` afterward correctly reported "Already up to date."
 - Verified end to end in `apps/playground`'s actual running window (raw
   `tauri dev --features chain-dev-inspector`, not `chain dev` — playground
   intentionally keeps the old `src-tauri` layout, so `chain dev`'s
@@ -177,7 +177,7 @@ Implemented and verified for real on macOS:
   launching anything), and end to end in the playground: a stored PDF
   opened in Preview and was revealed selected in Finder (confirmed by
   the user on screen). Windows half type-checked (`cargo clippy
-  --target x86_64-pc-windows-msvc` on the module alone), never run.
+--target x86_64-pc-windows-msvc` on the module alone), never run.
 
 ## What's NOT done yet (next steps for an agent to pick up)
 
@@ -207,10 +207,23 @@ Implemented and verified for real on macOS:
 - [ ] Check whether a Dock-icon click (app "reopen") while the `pick()`
       sheet is open dismisses it, as `open -a` did once.
 
+### `saveStream()` (kbach request 05) — contract only
+
+Contract written (`CONTRACT.md`, `contract.ts`) and the Windows rename risk
+researched (`research/WINDOWS.md`); no implementation yet. Decisions: temp
+file beside the chosen name + rename in `finish()`; the panel lock covers
+the panel only; several streams may be open; window close abandons them.
+
+- [ ] Implement in `crates/core/src/files.rs` (handle table keyed by an
+      opaque id, owned per window), unit-test finish/abandon/replace.
+- [ ] Raw binary IPC for `write` (not a JSON number array — chunks are ~512 KB).
+- [ ] Wire commands in `templates/lib.rs` and `apps/playground`, SDK in `files.ts`.
+- [ ] Verify on macOS, then the Windows checklist in `research/WINDOWS.md`.
+
 ## Rules specific to this capability
 
 - Don't add a directory-listing/enumeration method, metadata fields
-  (size, mime type, timestamps), or a streaming API speculatively — each
+  (size, mime type, timestamps), or a _reading_ stream speculatively (`saveStream()` is the one write-side stream) — each
   is a deliberate non-goal until a real app hits the need (see
   CONTRACT.md).
 - Never let a caller-provided filename or path reach `std::fs` — every

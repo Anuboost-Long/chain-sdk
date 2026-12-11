@@ -74,3 +74,48 @@ Same rfd backend as `pick()`: `IFileSaveDialog`, owned by the parent
 `HWND`. Check that it's owned by the app window, that the type filter
 shows, that the OS's own overwrite prompt appears, and that a name
 typed without an extension gets the first allowed one appended.
+
+## `saveStream()` on Windows (kbach request 05) — researched, not yet verified
+
+Design: after the panel is confirmed, write to a hidden temp file in the
+chosen folder and `std::fs::rename` it over the chosen name in `finish()`.
+Nothing below was run on Windows; this session had macOS only.
+
+- **Rename over an existing file.** Rust's `fs::rename` replaces an
+  existing target on Windows (`MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`).
+  Recent std also retries an `ERROR_ACCESS_DENIED` through
+  `SetFileInformationByHandle` (`FileRenameInfoEx`, Windows 10 1607+;
+  rust-lang/rust#137528), aimed at read-only targets. Check the pinned
+  toolchain's `library/std/src/sys/.../fs.rs` rather than trusting this.
+- **The risk is an open target.** If another program holds the existing
+  file open without `FILE_SHARE_DELETE` (a viewer, an editor, an antivirus
+  scan), replacing it fails with access denied or a sharing violation. POSIX
+  semantics (macOS) would succeed there. The contract therefore says: a
+  failed `finish()` rejects with `NATIVE_FAILURE`, deletes the temp file,
+  and keeps the old file. Don't fall back to delete-then-rename; that
+  would break "an existing file is only replaced once the new one is
+  finished".
+- **Our own handle must be closed before the rename.** Close the temp
+  file, then rename; renaming an open handle opened without
+  `FILE_SHARE_DELETE` fails. Open with default std sharing and drop it first.
+- **Temp name length.** Keep the suffix short and fixed (e.g.
+  `.chain-save-<id>.part`, hidden attribute) so a chosen name near
+  `MAX_PATH` doesn't push the temp past it; apply the existing
+  `extended_length_path` prefix logic to the temp path as well.
+- **Antivirus** may scan or briefly lock the temp file as it grows, and
+  again at the rename. Expect rare transient access-denied errors; surface
+  them as `NATIVE_FAILURE`, don't retry silently.
+- **Window close** must abandon the stream: delete the temp file after
+  closing the handle.
+
+### Checklist for whoever verifies this on Windows
+
+- [ ] `finish()` over an existing file nobody has open: replaced, no temp left.
+- [ ] `finish()` over an existing file held open by another program (e.g.
+      Notepad++ or a `FILE_SHARE_READ`-only handle): rejects
+      `NATIVE_FAILURE`, old file intact, temp removed.
+- [ ] `abandon()` after several `write`s: no temp, no file; with an
+      existing file at the chosen name: that file untouched.
+- [ ] Full disk (small VHD) during `write`: `NATIVE_FAILURE` with the OS text.
+- [ ] A chosen path near `MAX_PATH` still works.
+- [ ] Closing the window mid-stream leaves no temp file.

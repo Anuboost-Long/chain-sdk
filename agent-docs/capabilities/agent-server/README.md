@@ -40,13 +40,13 @@ Rust without re-reading that first.
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
 const { port } = await desktop.agentServer.start(async (request) => {
-  // request: { method, path, headers, body }
-  // ... parse/dispatch it however your app needs (e.g. MCP JSON-RPC
-  // framing + routing to your own app-level functions)
-  return { status: 200, body: JSON.stringify({ ok: true }) };
+	// request: { method, path, headers, body }
+	// ... parse/dispatch it however your app needs (e.g. MCP JSON-RPC
+	// framing + routing to your own app-level functions)
+	return { status: 200, body: JSON.stringify({ ok: true }) };
 });
 
 console.log(`listening on 127.0.0.1:${port}`);
@@ -62,6 +62,56 @@ Starting the server is entirely the app's decision — this capability
 never auto-starts, so gating it behind a user-facing setting (e.g. "only
 when Developer/Agent Tools is turned on") is normal, expected usage, not
 a workaround.
+
+### Waiting and streaming without the webview's timers (Chronos request 12)
+
+A handler that waits with `setTimeout` stops working when the window is in
+the background (WebKit throttles timers). Return `defer` instead and native
+owns the clock; return `stream` to write more than once:
+
+```ts
+await desktop.agentServer.start(async (request) => {
+	if (request.path === '/plan/status') {
+		// Native sends the "pending" answer after 20 s even if the page is throttled.
+		// A new key per request: a caller that gave up and asked again would
+		// otherwise collide with its own still-held first request.
+		const key = `plan:${++heldCount}`;
+		waitingForPlan.add(key);
+		return {
+			defer: {
+				key,
+				timeoutMs: 20_000,
+				onTimeout: { status: 200, body: JSON.stringify({ state: 'pending' }) }
+			}
+		};
+	}
+	if (request.path === '/events') {
+		return {
+			stream: {
+				id: 'events',
+				headers: { 'content-type': 'text/event-stream' },
+				keepAlive: { everyMs: 15_000, chunk: ': ping\n\n' }
+			}
+		};
+	}
+	return { status: 404, body: '' };
+});
+
+// Later, in a click handler (no HTTP request is in flight):
+for (const key of waitingForPlan) {
+	await desktop.agentServer.complete(key, {
+		status: 200,
+		body: JSON.stringify({ state: 'approved' })
+	}); // false if gone
+}
+waitingForPlan.clear();
+await desktop.agentServer.write('events', 'event: plan\ndata: approved\n\n');
+desktop.agentServer.onStreamClosed(({ id, reason }) => forget(id)); // "client" | "app" | "stopped" | "reload"
+await desktop.agentServer.end('events');
+```
+
+Held requests don't block other requests (up to 32 at once). `stop()` and a
+page reload answer deferred requests `503` and close streams.
 
 Every already-scaffolded app gets this automatically via `chain update`
 (it's a tracked file in `packages/cli/templates/lib.rs`) — no manual
@@ -92,11 +142,16 @@ wiring needed per app.
   loopback HTTP round trip, the 500/504 mapping, and port-in-use/
   out-of-range rejection — no Tauri dependency, extend tests here rather
   than only through the Tauri layer.
+- `crates/core/src/agent_server.rs` also holds the deferred/stream
+  registry (`HeldRequests`): one thread per held connection, a token per
+  entry so a timeout never removes a newer request with the same key,
+  and `complete`/`stream_write`/`stream_end`/`release_all` on
+  `ServerHandle`. Streams use `tiny_http`'s `upgrade` to flush each write.
 - `packages/sdk/src/agent-server.ts` — the SDK wrapper. The subtle part:
-  it registers the webview event listener *before* invoking the native
+  it registers the webview event listener _before_ invoking the native
   `agent_server_start` command (closes the race where a request could
   arrive before anything is listening), and only replaces the
-  module-level `activeUnlisten` *after* the native call actually
+  module-level `activeUnlisten` _after_ the native call actually
   succeeds (so a rejected double-`start()` never orphans a genuinely
   running server's listener).
 - `packages/cli/templates/lib.rs` — the Tauri command layer

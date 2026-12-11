@@ -4,7 +4,9 @@
 
 An app that sets `"chain": { "gpl": true }` in its package.json gets
 chain-core built with the `tts` feature (`packages/cli/src/features.ts`
-adds `--features chain-core/tts` to `tauri dev`/`build`). That makes
+adds `--features chain-core/tts` to `tauri dev`, and to `tauri build`
+when the app calls `desktop.tts` — see "Only the capabilities the app
+calls" in `agent-docs/framework/command/README.md`). That makes
 `crates/core/build.rs` link sherpa-onnx's TTS-enabled static archive
 (plus espeak-ng, piper_phonemize, ucd) instead of the no-TTS one, and
 compiles the real engine in `crates/core/src/sherpa/tts.rs`.
@@ -44,26 +46,26 @@ call in progress) and frees it (mneme request 29).
 
 ```ts
 const kokoro = {
-  type: "kokoro",
-  model: "model.onnx",
-  voices: "voices.bin",
-  tokens: "tokens.txt",
-  dataDir: "espeak-ng-data",
-  dictDir: "dict",
-  lexicon: ["lexicon-us-en.txt", "lexicon-zh.txt"],
-  speakers: KOKORO_V1_NAMES // 54 names, from the model's own metadata
+	type: 'kokoro',
+	model: 'model.onnx',
+	voices: 'voices.bin',
+	tokens: 'tokens.txt',
+	dataDir: 'espeak-ng-data',
+	dictDir: 'dict',
+	lexicon: ['lexicon-us-en.txt', 'lexicon-zh.txt'],
+	speakers: KOKORO_V1_NAMES // 54 names, from the model's own metadata
 } as const;
-const voices = await desktop.tts.voices("kokoro-multi-lang-v1-0", kokoro);
+const voices = await desktop.tts.voices('kokoro-multi-lang-v1-0', kokoro);
 const wav = await desktop.tts.synthesize(paragraph, {
-  modelId: "kokoro-multi-lang-v1-0",
-  config: kokoro,
-  voice: 3
+	modelId: 'kokoro-multi-lang-v1-0',
+	config: kokoro,
+	voice: 3
 });
 audio.src = await desktop.files.url(wav);
 
 // Audiobook mode: only when the user asks (e.g. a "Download audio" button).
 const book = await desktop.tts.compile(sentences, { modelId, config: kokoro, voice: 3 }, (f) =>
-  setProgress(f)
+	setProgress(f)
 );
 // Save book.file and book.segments with the page. Highlight by time:
 audio.src = await desktop.files.url(book.file);

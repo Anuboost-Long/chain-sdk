@@ -109,6 +109,56 @@ file name the user settled on — never the path — or `null` on cancel.
   prompt; the capability adds nothing on top.
 - Shares `pick()`'s one-panel-at-a-time rule.
 
+## `desktop.files.saveStream(options?)`
+
+```
+saveStream(options?: { suggestedName?: string; extensions?: string[] }):
+  Promise<SaveStream | null>
+
+SaveStream {
+  readonly name: string
+  readonly bytesWritten: number
+  write(chunk: Uint8Array): Promise<void>
+  finish(): Promise<{ name: string }>
+  abandon(): Promise<void>
+}
+```
+
+`save()` for files too large to hold in memory (kbach request 05).
+`saveStream()` shows the panel exactly as `save()` does — every call, same
+`suggestedName` and `extensions` rules, same "Replace?" prompt, `null` on
+cancel — and the file's bytes then arrive through `write`.
+
+- **Nothing is visible at the chosen name until `finish()`.** After the
+  panel is confirmed, the native side writes to a hidden temporary file
+  beside the chosen one (same folder, so the final step is a rename on one
+  volume). `finish()` flushes it and moves it over the chosen name;
+  that is the only moment an existing file is replaced.
+- **`write(chunk)` resolves when the chunk is written** (not just queued).
+  That is the backpressure: an app that awaits each `write` before sending
+  the next keeps memory bounded to one chunk. Calls must not overlap; an
+  overlapping `write` rejects with `INVALID_ARGUMENT`. Chunks of tens of
+  KB to a few MB are sensible — each call is one IPC round trip. An empty
+  chunk is allowed and does nothing.
+- **`bytesWritten`** is the total of resolved writes, readable at any time
+  for progress. No event: apps poll it.
+- **`abandon()`** deletes the temporary file and leaves any file that
+  already had the chosen name untouched. It is idempotent, also valid
+  after `finish()` (then it does nothing), and is what an app calls after
+  a failed `write`, a cancelled job or a failed `finish`.
+- **Closing or reloading the window abandons every stream it opened**,
+  natively, so no partial file outlives the page. Killing the whole
+  process can leave the hidden temporary file behind; the capability
+  cannot prevent that.
+- **After `finish()` or `abandon()`, `write`/`finish` reject with
+  `INVALID_ARGUMENT`.** After a failed `write`, the stream accepts nothing
+  more but `abandon()`.
+- If `finish()` can't put the file in place (the existing file is open in
+  another program, the folder is gone), it rejects with `NATIVE_FAILURE`,
+  removes the temporary file and keeps the existing file.
+- **The panel lock covers the panel only.** An open stream does not block
+  `pick()`/`save()`/`saveStream()`; several streams may be open at once.
+
 ## `desktop.files.open(reference)` and `desktop.files.reveal(reference)`
 
 Mneme request 25 (attachments). `open` opens the stored file in the OS
@@ -141,9 +191,11 @@ launching. Neither exposes the path.
 - Other I/O failures (disk full, permission denied by the OS, ...) reject
   with `ChainError { code: "NATIVE_FAILURE" }`, the underlying OS message
   in `message`.
-- `pick()`/`save()` reject with `ChainError { code: "INVALID_ARGUMENT" }`
+- `pick()`/`save()`/`saveStream()` reject with `ChainError { code: "INVALID_ARGUMENT" }`
   if an `extensions` entry isn't letters/digits, and with `ChainError {
-  code: "UNAVAILABLE" }` if a picker or save panel is already open.
+code: "UNAVAILABLE" }` if a picker or save panel is already open.
+  `saveStream()`'s `write`/`finish` reject with `NATIVE_FAILURE` (the OS
+  message, e.g. disk full or permission denied) when the disk refuses.
   `save()` rejects with `NATIVE_FAILURE` (the OS message in `message`)
   if writing to the chosen location fails. A picked file that can't
   be read (removed or unreadable between choosing and reading) rejects
