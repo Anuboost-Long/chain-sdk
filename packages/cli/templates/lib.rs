@@ -113,6 +113,7 @@ fn release_abandoned_work(webview: &tauri::Webview, payload: &tauri::webview::Pa
         webview.state::<SaveStreamsState>().0.abandon_window(label);
         folders::release_page(webview);
         browser_view::release_page(webview);
+        release_agent_server_page(webview);
         #[cfg(feature = "sql-server")]
         release_sql_server_page(webview);
     }
@@ -617,6 +618,8 @@ struct AgentServerState {
     // hold its own clone without needing the whole state to be `Clone`.
     pending: Arc<Mutex<Option<(u64, mpsc::Sender<AgentServerReply>)>>>,
     next_id: Arc<Mutex<u64>>,
+    // The webview that called start(): the page whose handler holds the keys.
+    owner: Mutex<Option<String>>,
 }
 
 struct AgentServerReply {
@@ -625,6 +628,153 @@ struct AgentServerReply {
     headers: Option<HashMap<String, String>>,
     body: Option<String>,
     error: Option<String>,
+    defer: Option<AgentServerDeferArg>,
+    stream: Option<AgentServerStreamArg>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentServerResponseArg {
+    status: u16,
+    headers: Option<HashMap<String, String>>,
+    body: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentServerDeferArg {
+    key: String,
+    timeout_ms: u64,
+    on_timeout: AgentServerResponseArg,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentServerKeepAliveArg {
+    every_ms: u64,
+    chunk: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentServerStreamArg {
+    id: String,
+    status: Option<u16>,
+    headers: Option<HashMap<String, String>>,
+    keep_alive: Option<AgentServerKeepAliveArg>,
+}
+
+const AGENT_SERVER_MIN_KEEP_ALIVE_MS: u64 = 100;
+
+fn agent_server_held_outcome(reply: AgentServerReply) -> chain_core::agent_server::DispatchOutcome {
+    use chain_core::agent_server::{AgentServerResponse, Defer, DispatchOutcome, StreamStart};
+    if let Some(defer) = reply.defer {
+        if defer.key.is_empty() {
+            return DispatchOutcome::HandlerFailed("defer.key must not be empty".to_string());
+        }
+        return DispatchOutcome::Defer(Defer {
+            key: defer.key,
+            timeout: Duration::from_millis(defer.timeout_ms),
+            on_timeout: AgentServerResponse {
+                status: defer.on_timeout.status,
+                headers: defer.on_timeout.headers.unwrap_or_default(),
+                body: defer.on_timeout.body,
+            },
+        });
+    }
+    let Some(stream) = reply.stream else {
+        return DispatchOutcome::HandlerFailed("agent-server handler returned nothing to send".to_string());
+    };
+    if stream.id.is_empty() {
+        return DispatchOutcome::HandlerFailed("stream.id must not be empty".to_string());
+    }
+    if matches!(&stream.keep_alive, Some(k) if k.every_ms < AGENT_SERVER_MIN_KEEP_ALIVE_MS) {
+        return DispatchOutcome::HandlerFailed(format!(
+            "stream.keepAlive.everyMs must be at least {AGENT_SERVER_MIN_KEEP_ALIVE_MS}"
+        ));
+    }
+    DispatchOutcome::Stream(StreamStart {
+        id: stream.id,
+        status: stream.status.unwrap_or(200),
+        headers: stream.headers.unwrap_or_default(),
+        keep_alive: stream.keep_alive.map(|k| (Duration::from_millis(k.every_ms), k.chunk)),
+    })
+}
+
+#[derive(Clone, serde::Serialize)]
+struct AgentServerStreamClosedPayload {
+    id: String,
+    reason: &'static str,
+}
+
+#[cfg(test)]
+mod agent_server_held_tests {
+    use super::*;
+    use chain_core::agent_server::DispatchOutcome;
+
+    // The field names packages/sdk/src/agent-server.ts sends to
+    // `__chain_agent_server_respond`.
+    fn reply_from(json: &str) -> AgentServerReply {
+        #[derive(serde::Deserialize)]
+        struct Sent {
+            defer: Option<AgentServerDeferArg>,
+            stream: Option<AgentServerStreamArg>,
+        }
+        let sent: Sent = serde_json::from_str(json).expect("the SDK's JSON deserializes");
+        AgentServerReply {
+            ok: true,
+            status: None,
+            headers: None,
+            body: None,
+            error: None,
+            defer: sent.defer,
+            stream: sent.stream,
+        }
+    }
+
+    #[test]
+    fn a_deferred_reply_keeps_its_timeout_and_fixed_answer() {
+        let reply = reply_from(
+            r#"{"defer":{"key":"plan","timeoutMs":20000,"onTimeout":{"status":200,"headers":{"x":"y"},"body":"pending"}}}"#,
+        );
+        match agent_server_held_outcome(reply) {
+            DispatchOutcome::Defer(defer) => {
+                assert_eq!(defer.key, "plan");
+                assert_eq!(defer.timeout, Duration::from_secs(20));
+                assert_eq!(defer.on_timeout.status, 200);
+                assert_eq!(defer.on_timeout.body, "pending");
+                assert_eq!(defer.on_timeout.headers.get("x").map(String::as_str), Some("y"));
+            }
+            _ => panic!("expected a deferred outcome"),
+        }
+    }
+
+    #[test]
+    fn a_stream_reply_keeps_its_id_headers_and_keep_alive() {
+        let reply = reply_from(
+            r#"{"stream":{"id":"events","headers":{"content-type":"text/event-stream"},"keepAlive":{"everyMs":15000,"chunk":": ping\n\n"}}}"#,
+        );
+        match agent_server_held_outcome(reply) {
+            DispatchOutcome::Stream(stream) => {
+                assert_eq!(stream.id, "events");
+                assert_eq!(stream.status, 200);
+                assert_eq!(stream.keep_alive, Some((Duration::from_secs(15), ": ping\n\n".to_string())));
+                assert!(stream.headers.contains_key("content-type"));
+            }
+            _ => panic!("expected a stream outcome"),
+        }
+    }
+
+    #[test]
+    fn empty_ids_and_too_fast_keep_alives_are_refused() {
+        for json in [
+            r#"{"defer":{"key":"","timeoutMs":1,"onTimeout":{"status":200,"body":""}}}"#,
+            r#"{"stream":{"id":""}}"#,
+            r#"{"stream":{"id":"a","keepAlive":{"everyMs":10,"chunk":"x"}}}"#,
+        ] {
+            assert!(matches!(agent_server_held_outcome(reply_from(json)), DispatchOutcome::HandlerFailed(_)), "{json}");
+        }
+    }
 }
 
 // A safety default (see CONTRACT.md's Errors on the 504 timeout path),
@@ -657,6 +807,7 @@ fn to_agent_server_command_error(e: chain_core::agent_server::AgentServerError) 
 #[tauri::command]
 fn agent_server_start(
     app: tauri::AppHandle,
+    webview: tauri::Webview,
     state: tauri::State<AgentServerState>,
     port: Option<i64>,
 ) -> Result<u16, String> {
@@ -667,6 +818,7 @@ fn agent_server_start(
 
     let pending = Arc::clone(&state.pending);
     let next_id = Arc::clone(&state.next_id);
+    let closed_app = app.clone();
     let app = app.clone();
 
     let dispatch = move |request: chain_core::agent_server::AgentServerRequest| {
@@ -693,6 +845,9 @@ fn agent_server_start(
         }
 
         match rx.recv_timeout(AGENT_SERVER_HANDLER_TIMEOUT) {
+            Ok(reply) if reply.ok && (reply.defer.is_some() || reply.stream.is_some()) => {
+                agent_server_held_outcome(reply)
+            }
             Ok(reply) if reply.ok => {
                 chain_core::agent_server::DispatchOutcome::Response(chain_core::agent_server::AgentServerResponse {
                     status: reply.status.unwrap_or(200),
@@ -713,10 +868,61 @@ fn agent_server_start(
         }
     };
 
-    let handle = chain_core::agent_server::start(port, dispatch).map_err(to_agent_server_command_error)?;
+    let on_stream_closed = move |id: String, reason: chain_core::agent_server::CloseReason| {
+        let _ = closed_app.emit(
+            "chain://agent-server-stream-closed",
+            AgentServerStreamClosedPayload { id, reason: reason.as_str() },
+        );
+    };
+    let handle = chain_core::agent_server::start_with_stream_events(port, dispatch, on_stream_closed)
+        .map_err(to_agent_server_command_error)?;
     let bound_port = handle.port();
     *handle_guard = Some(handle);
+    *state.owner.lock().expect("agent-server owner mutex poisoned") = Some(webview.label().to_string());
     Ok(bound_port)
+}
+
+// Held requests belong to the page that registered the handler; a reload
+// loses the keys, so they end with a 503 instead of waiting for nothing.
+fn release_agent_server_page(webview: &tauri::Webview) {
+    let state = webview.state::<AgentServerState>();
+    let owns = state.owner.lock().expect("agent-server owner mutex poisoned").as_deref() == Some(webview.label());
+    if !owns {
+        return;
+    }
+    let guard = state.handle.lock().expect("agent-server mutex poisoned");
+    if let Some(handle) = guard.as_ref() {
+        handle.release_all(chain_core::agent_server::CloseReason::Reload);
+    }
+}
+
+#[tauri::command]
+fn agent_server_complete(
+    state: tauri::State<AgentServerState>,
+    key: String,
+    status: u16,
+    headers: Option<HashMap<String, String>>,
+    body: String,
+) -> bool {
+    let guard = state.handle.lock().expect("agent-server mutex poisoned");
+    guard.as_ref().is_some_and(|handle| {
+        handle.complete(
+            &key,
+            chain_core::agent_server::AgentServerResponse { status, headers: headers.unwrap_or_default(), body },
+        )
+    })
+}
+
+#[tauri::command]
+fn agent_server_stream_write(state: tauri::State<AgentServerState>, id: String, chunk: String) -> bool {
+    let guard = state.handle.lock().expect("agent-server mutex poisoned");
+    guard.as_ref().is_some_and(|handle| handle.stream_write(&id, chunk))
+}
+
+#[tauri::command]
+fn agent_server_stream_end(state: tauri::State<AgentServerState>, id: String) -> bool {
+    let guard = state.handle.lock().expect("agent-server mutex poisoned");
+    guard.as_ref().is_some_and(|handle| handle.stream_end(&id))
 }
 
 #[tauri::command]
@@ -740,11 +946,13 @@ fn __chain_agent_server_respond(
     headers: Option<HashMap<String, String>>,
     body: Option<String>,
     error: Option<String>,
+    defer: Option<AgentServerDeferArg>,
+    stream: Option<AgentServerStreamArg>,
 ) {
     let mut guard = state.pending.lock().expect("agent-server pending mutex poisoned");
     match guard.take() {
         Some((pending_id, tx)) if pending_id == id => {
-            let _ = tx.send(AgentServerReply { ok, status, headers, body, error });
+            let _ = tx.send(AgentServerReply { ok, status, headers, body, error, defer, stream });
         }
         // Stale reply for a request we already gave up waiting on (or a
         // mismatched id) — put the actually-pending one back untouched.
@@ -1997,6 +2205,9 @@ pub fn run() {
             http_request_bytes,
             agent_server_start,
             agent_server_stop,
+            agent_server_complete,
+            agent_server_stream_write,
+            agent_server_stream_end,
             __chain_agent_server_respond,
             process_runner_run,
             media_tools_available,

@@ -104,6 +104,14 @@ prompts for a loopback-only listener). Native stays deliberately
 protocol-agnostic — no MCP/JSON-RPC awareness — see that capability's
 `CONTRACT.md` for why.
 
+Chronos request 12 (2026-12-11) added held requests: a handler can return
+`{ defer }` (native sends a fixed `onTimeout` answer by itself, or the
+app's `complete(key, response)` first, with no webview timer involved) or
+`{ stream }` (headers now, then `write`/`end`/`onStreamClosed`), up to 32
+at once, without blocking other requests. Verified in `cargo test` (14
+agent-server tests) and with a live stream read by `curl -N` and Node
+`fetch`; not yet through a running app window.
+
 `process-runner` (spawn an executable by argv array and stream its
 stdout/stderr back incrementally, with exit-code reporting and early
 `kill()`) is implemented and verified end to end on macOS — a real

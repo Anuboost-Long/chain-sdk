@@ -144,6 +144,10 @@ export type {
 	AgentServerRequest,
 	AgentServerResponse,
 	AgentServerHandler,
+	AgentServerHandlerResult,
+	AgentServerDefer,
+	AgentServerStream,
+	AgentServerStreamCloseReason,
 	AgentServerInfo
 } from './contracts/agent-server';
 export type {

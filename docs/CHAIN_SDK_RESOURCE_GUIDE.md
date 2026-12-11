@@ -540,6 +540,7 @@ await desktop.http.post(url, { title: 'Lecture 3' });
 - **Native is protocol-agnostic.** Rust sees only `method`, `path`, `headers`, `body`, as strings. MCP framing, JSON-RPC and tool schemas live entirely in the app's handler. This was a deliberate design fork; do not add MCP awareness to Rust without rereading `CONTRACT.md`.
 - A request is emitted to the webview as `chain://agent-server-request`. Native blocks (30 s) until JS answers through a command. Handler failure maps to `500`, timeout to `504`. One request is in flight at a time.
 - The SDK registers its listener before the native start call, closing the race where a request arrives before anything listens.
+- **Held requests (Chronos request 12).** A handler can return `{ defer: { key, timeoutMs, onTimeout } }` and native keeps the clock, sending `onTimeout` itself even if the webview is throttled in the background, or the app's `complete(key, response)` first. It can return `{ stream: { id, … } }` to answer with headers now and then `write`/`end` (flushed at once, no framing, so the app writes SSE itself); `onStreamClosed` reports `client`, `app`, `stopped` or `reload`. Held requests do not block others (up to 32). `stop()` and a page reload answer deferred requests `503`.
 
 ```ts
 const { port } = await desktop.agentServer.start(async (req) => ({
