@@ -23,11 +23,20 @@
 ## How to use it
 
 ```ts
-const { connectionId } = await desktop.sqlServer.connections.open({ host, port, user, password });
-const { sessionId } = await desktop.sqlServer.sessions.open(connectionId);
-await desktop.sqlServer.queries.start(sessionId, crypto.randomUUID(), "SELECT 1; PRINT 'hi'", async (event) => {
-  // started, resultSetStarted, rowBatch, message, ... then one of completed / cancelled / failed
+const { connectionId } = await desktop.sqlServer.connections.open({
+	host,
+	port,
+	authentication: { mode: 'sql', user, password }
 });
+const { sessionId } = await desktop.sqlServer.sessions.open(connectionId);
+await desktop.sqlServer.queries.start(
+	sessionId,
+	crypto.randomUUID(),
+	"SELECT 1; PRINT 'hi'",
+	async (event) => {
+		// started, resultSetStarted, rowBatch, message, ... then one of completed / cancelled / failed
+	}
+);
 ```
 
 Semantics, errors and non-goals: `agent-docs/capabilities/sql-server/CONTRACT.md`.

@@ -62,9 +62,9 @@ staging folder, a pasted image's path typed into an agent CLI).
 `appFolder("data" | "temp")` returns a read-write grant
 (`source: "app"`, id `app:data` / `app:temp`) that always exists:
 
-| Kind   | macOS path                                          | Lifetime                                |
-| ------ | --------------------------------------------------- | --------------------------------------- |
-| `data` | `~/Library/Application Support/<identifier>/app`    | Survives restarts and updates.          |
+| Kind   | macOS path                                            | Lifetime                                  |
+| ------ | ----------------------------------------------------- | ----------------------------------------- |
+| `data` | `~/Library/Application Support/<identifier>/app`      | Survives restarts and updates.            |
 | `temp` | `$TMPDIR/<identifier>` (`/private/var/folders/…/T/…`) | The OS may clear it (unused for ~3 days). |
 
 - Everything in this contract works under them, as under a picked
@@ -93,8 +93,8 @@ staging folder, a pasted image's path typed into an agent CLI).
   grant covers that one file.
 - **Symlinks are followed only when the target is inside a grant too.**
   Reading, writing, listing and watching act on the target, so the
-  *target* must be inside a grant. `stat()`, `move()` and `delete()` act
-  on the link itself, so only the *link's* location must be inside a
+  _target_ must be inside a grant. `stat()`, `move()` and `delete()` act
+  on the link itself, so only the _link's_ location must be inside a
   grant. A recursive `list()` reports symlinked folders but never enters
   them.
 - Paths returned (in grants, entries and change events) are absolute and
@@ -120,6 +120,18 @@ the window is granted read-write (`source: "dropped"`) and the new grants
 are passed to every handler. With no handler, drops are ignored and
 nothing is granted. Reloading the page drops every subscription, so a
 page must subscribe again after a reload. Returns an unsubscribe function.
+
+### `onDrag(handler)`
+
+While at least one handler is subscribed, reports files the user drags over
+the window from the OS, before any drop: `{kind:"start", x, y, count,
+hasFolder}` once, `{kind:"move", x, y}` as the pointer moves (page CSS
+pixels), then one `{kind:"end", dropped}`: `true` when the user let go
+(`onDrop` then gets the grants), `false` when the pointer left or the drag
+was cancelled (Escape). Names are never given, and nothing is granted by
+dragging. With no handler nothing is sent. Returns an unsubscribe function.
+The position is the OS's, relative to the window, so with an overlay title
+bar it matches page coordinates only if the page starts at the window's top.
 
 ### `grants()` and `revoke(id)`
 
@@ -150,7 +162,34 @@ running `watch()` that was started under that grant.
   returns an empty array. Together with `stat()`'s `size`, this is the
   incremental read Mneme's request 11 asked for. Lazify's 16 MB preview
   cap is `maxBytes`.
-- `maxBytes` rejects with `TOO_LARGE` *before* reading anything.
+- `maxBytes` rejects with `TOO_LARGE` _before_ reading anything.
+
+### `url(path)` and `canPlay(path)`
+
+Chronos (request 02) plays a multi-GB video where the user left it.
+Copying it into `desktop.files` would duplicate the source, and
+`readBytes` would pull it through IPC.
+
+- `url(path)` resolves a URL a `<video>`, `<audio>` or `<img>` can load.
+  The check is `readBytes`'s: absolute path, inside a grant (including
+  `appFolder("data")` and `appFolder("temp")`), `NOT_GRANTED` otherwise.
+  It must be an existing file: a missing one is `NOT_FOUND`, a folder is
+  `INVALID_ARGUMENT`.
+- The file is served by the webview's asset protocol, which honours HTTP
+  range requests, so `currentTime` jumps on a long file read only the
+  bytes needed. Nothing is read into JS memory.
+- Each `url()` call allows that one canonical file path for the life of
+  the app. The grant is checked when `url()` is called, not on each load,
+  so a grant revoked later doesn't stop an already issued URL. The
+  file itself is read fresh on every request: a changed file is served
+  changed, and a file deleted after `url()` fails to load (`error` on the
+  element) rather than returning stale bytes. Call `url()` again to get
+  `NOT_FOUND`, or use `watch()` to learn of the deletion.
+- `canPlay(path, { timeoutMs? })` asks the webview itself, by loading the
+  file's metadata in a hidden element, and resolves
+  `{ playable, reason? }`. A video whose container opens but whose picture
+  can't be decoded (HEVC in a webview without it) is reported not
+  playable. It rejects like `url()`.
 
 ## Writing
 
@@ -209,22 +248,24 @@ changed and the app should re-read what it cares about.
 
 ## Errors
 
-| Code | When |
-| --- | --- |
-| `NOT_GRANTED` | The path is outside every grant, or it's a write under a read-only grant. |
-| `PERMISSION_DENIED` | The OS refused, e.g. macOS privacy protection on `~/Documents` was denied. Never reported as `NOT_FOUND`. |
-| `NOT_FOUND` | The path, or for a write its parent folder, doesn't exist. |
-| `INVALID_ARGUMENT` | Relative path, a `..` component, wrong kind (reading a folder as a file, listing a file), invalid UTF-8 in `readText`, path too long, `move` onto an existing path, moving or deleting a grant root, revoking a declared grant. |
-| `UNAVAILABLE` | The file is locked by another process (Windows sharing violations). |
-| `TOO_LARGE` | The read would exceed `maxBytes`. |
-| `UNSUPPORTED` | Outside a Chain runtime, or `toTrash` on a platform without it. |
-| `NATIVE_FAILURE` | Anything else, including a cross-volume `move` whose original couldn't be removed after the copy. |
+| Code                | When                                                                                                                                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NOT_GRANTED`       | The path is outside every grant, or it's a write under a read-only grant.                                                                                                                                                       |
+| `PERMISSION_DENIED` | The OS refused, e.g. macOS privacy protection on `~/Documents` was denied. Never reported as `NOT_FOUND`.                                                                                                                       |
+| `NOT_FOUND`         | The path, or for a write its parent folder, doesn't exist.                                                                                                                                                                      |
+| `INVALID_ARGUMENT`  | Relative path, a `..` component, wrong kind (reading a folder as a file, listing a file), invalid UTF-8 in `readText`, path too long, `move` onto an existing path, moving or deleting a grant root, revoking a declared grant. |
+| `UNAVAILABLE`       | The file is locked by another process (Windows sharing violations).                                                                                                                                                             |
+| `TOO_LARGE`         | The read would exceed `maxBytes`.                                                                                                                                                                                               |
+| `UNSUPPORTED`       | Outside a Chain runtime, or `toTrash` on a platform without it.                                                                                                                                                                 |
+| `NATIVE_FAILURE`    | Anything else, including a cross-volume `move` whose original couldn't be removed after the copy.                                                                                                                               |
 
 ## Non-goals
 
 - **No access outside grants**, and no way for the running app to widen
   its own access. Picks and drops come from the user; declared folders
   come from the build.
+- **No transcoding or proxies for playback.** `canPlay()` only reports; the
+  app makes a proxy itself when the answer is no.
 - **No `.gitignore` or any other ignore-file handling.** `skipFolders` is
   a plain list of names. What to skip is the app's decision.
 - **No file-format knowledge**: nothing about `.env`, JSON, templates or

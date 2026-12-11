@@ -1,0 +1,16 @@
+{
+	"name": "media-tools",
+	"description": "Runs ffmpeg and ffprobe that ship inside the app, by name, with an availability check, the licence notice to show, hardware encoders and kill. The app declares them in package.json (\"chain.mediaTools\"); Chain adds no arguments and never uses PATH.",
+	"status": "draft",
+	"contract": {
+		"semantic": "../../agent-docs/capabilities/media-tools/CONTRACT.md",
+		"structural": "contract.ts"
+	},
+	"platforms": {
+		"macos": "experimental",
+		"windows": "not-started",
+		"linux": "not-started"
+	},
+	"consumers": ["chronos"],
+	"generalizable": true
+}

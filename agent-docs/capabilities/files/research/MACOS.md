@@ -22,7 +22,7 @@ same reasoning `storage` already established for `rusqlite`.
   how `storage` reaches its own custom Tauri commands: app-defined
   `#[tauri::command]`s registered via `tauri::generate_handler!` in the
   app's own binary aren't gated by the plugin permission/ACL system the
-  way a *plugin's* commands are (`storage_migrate`/`query`/`execute`
+  way a _plugin's_ commands are (`storage_migrate`/`query`/`execute`
   aren't listed in `apps/playground/src-tauri/capabilities/default.json`
   either, and they work) — the original request's assumption that this
   would need its own capability/permission entry doesn't hold here.
@@ -94,3 +94,16 @@ window exists (it prints a "fallback to sync dialog" line to stderr).
 See `AGENTS.md`'s Status section for the end-to-end run (sheet
 attached to the window, cancel → `[]`, a real pick → correct name/size/
 bytes).
+
+## `saveStream()` on macOS (kbach request 05) — researched, not yet implemented
+
+- `rename(2)` within one volume is atomic and replaces the target even if
+  another process has it open, so `finish()` can't fail on a held file the
+  way it can on Windows. The temp file lives in the chosen folder, hence
+  the same volume.
+- An unsandboxed app (every Chain app today) may create siblings of the
+  chosen file. A sandboxed build only gets access to the chosen URL, not
+  its folder; a temp-file-beside-it design would need
+  `NSSavePanel`'s "write beside" temporary-item handling or a different
+  strategy. Not relevant until Chain ships sandboxed apps.
+- Hidden temp name: a leading dot is enough in Finder.

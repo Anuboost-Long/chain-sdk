@@ -51,8 +51,34 @@ for Phase 17.
       1183 s. Cancelling the decoded path mid-run is clean. The same was
       run end to end through `desktop.speech` in the playground.
 - [~] Legacy path with decoded sound (`SFSpeechAudioBufferRecognitionRequest`):
-      compiled, not run (no pre-26 Mac).
+  compiled, not run (no pre-26 Mac).
 - [ ] Model download from scratch (en-US was already installed here).
 - [ ] Windows: deliberately `UNSUPPORTED` — WinRT speech can't take a file;
       options in research/WINDOWS.md.
 - [ ] Contract tests under `capabilities/speech/tests/`.
+
+## Chronos request 03 (granted files, word times, ranges)
+
+- `transcribe` takes `string | { path }`. A path goes through
+  `Folders::readable_file`, the same check as `folders.readBytes`, so it
+  covers `appFolder("temp")` too. Never copied.
+- A `range` is a window on `crate::sound::Sound` (`Sound::window`), shared by the
+  OS engine's decoded path and sherpa; times are shifted back to file
+  offsets after (`shift_times`). A range always takes the decoded path on
+  macOS, never `AVAudioFile`.
+- Word times come from the OS engine's own words (the same ones `group_words`
+  uses). An installed model with `words: true` is `UNSUPPORTED`, because
+  sherpa-onnx's Whisper-family offline recognizers give none.
+- `engine` is `system` or `model { modelId }`; the template passes the model id
+  through `sherpa::Engine::model_id`.
+- Verified on macOS (OS engine, real fixture): word times and a 1.0–3.3 s range
+  come back as file offsets, and `words` absent when not asked. Run those tests
+  with `CHAIN_TEST_SYSTEM_SPEECH=1 cargo test -p chain-core speech::tests::system -- --test-threads=1`.
+- [x] Verified in a real dev window by chronos (5 Dec 2026): `transcribe({ path }, { words: true })`
+      on a granted 2.42 GB MP4 gave 4 segments, 26 words, engine `system`,
+      locale `en-ZA`; with `range: { fromMs: 0, toMs: 20000 }` the times were
+      file offsets.
+- [ ] Not verified: `cancel()` mid-run on a granted path, a silent video by
+      path, a model engine with a `range`, a 16 kHz WAV in `appFolder("temp")`,
+      the pre-macOS-26 path with a range.
+- [ ] Word times for installed models, if sherpa-onnx gains them.

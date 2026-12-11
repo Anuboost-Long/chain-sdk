@@ -99,7 +99,12 @@ export const appWindow: WindowApi = {
 			void registering.then((unlisten) => unlisten());
 		};
 	},
-	startDrag: () => call<void>('startDrag', 'window_start_drag')
+	startDrag: () => call<void>('startDrag', 'window_start_drag'),
+	open: (options) => call<void>('open', 'window_open', { options }),
+	closeWindow: (id) => call<void>('closeWindow', 'window_close_other', { id }),
+	send: (data, to) => call<void>('send', 'window_send', { to, data }),
+	onMessage: (listener) => subscribe('chain://window-message', listener),
+	onWindowClosed: (listener) => subscribe('chain://window-closed', listener)
 };
 
 // --- What the SDK does in every Chain page, once it's imported ---

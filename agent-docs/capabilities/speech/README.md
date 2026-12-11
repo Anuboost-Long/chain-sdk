@@ -41,11 +41,20 @@ from `chain update`).
 ## How to use it
 
 ```ts
-const transcript = await desktop.speech.transcribe(recordingReference, { locale: "en-US" }, (f) =>
-  setProgress(f)
+const transcript = await desktop.speech.transcribe(recordingReference, { locale: 'en-US' }, (f) =>
+	setProgress(f)
 );
 // Cancel button:
 await desktop.speech.cancel(); // the transcribe() above rejects CANCELLED
+
+// A video where the user left it (a desktop.folders grant), word times, and
+// just 30–45 s. Times in the result still count from the start of the file.
+const part = await desktop.speech.transcribe(
+	{ path: video.path },
+	{ words: true, range: { fromMs: 30_000, toMs: 45_000 } }
+);
+part.words?.[0]; // { text, startMs, endMs }
+part.engine; // { kind: "system" } or { kind: "model", modelId }
 ```
 
 ## Files to check

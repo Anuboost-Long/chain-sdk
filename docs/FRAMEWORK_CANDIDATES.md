@@ -677,6 +677,26 @@ Not started — `PowerCreateRequest`, research/WINDOWS.md
 Possible package:
 `@chain/sdk` (bundled in core)
 
+## Clipboard
+
+Used by:
+lazify (request 31 — instant paste of text and screenshots into the agent terminal)
+
+Generalizable:
+Yes — any app that pastes into its own UI
+
+Contract:
+Draft (`agent-docs/capabilities/clipboard/CONTRACT.md`, `capabilities/clipboard/contract.ts`)
+
+macOS:
+Implemented with `NSPasteboard`; verified through the real IPC. The OS's own privacy prompt for another app's copy not yet seen
+
+Windows:
+Not started — `CF_UNICODETEXT`, `PNG`/`CF_DIB`, research/WINDOWS.md
+
+Possible package:
+`@chain/sdk` (bundled in core)
+
 ## Updates
 
 Used by:

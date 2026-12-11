@@ -74,7 +74,7 @@ default = ["speech", "embeddings", "audio-recorder", "vision", "share", "sql-ser
 speech = ["dep:symphonia", "dep:opus-decoder", "dep:objc2-speech", "dep:objc2-avf-audio"]
 embeddings = ["dep:tokenizers"]
 audio-recorder = []
-vision = ["dep:objc2-vision", "dep:objc2-image-io"]
+vision = ["dep:objc2-vision", "dep:objc2-image-io", "dep:objc2-core-video", "dep:objc2-core-graphics", "dep:png"]
 share = []
 sql-server = ["dep:tiberius", "dep:tokio", "dep:tokio-util", "dep:futures-util"]
 # Text-to-speech. Links sherpa-onnx's TTS-enabled build, which includes
@@ -110,6 +110,10 @@ objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-core-foundation = "0.3"
 objc2-vision = { version = "0.3", optional = true }
+objc2-core-video = { version = "0.3", optional = true, default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-core-graphics = { version = "0.3", optional = true, default-features = false, features = ["std", "CGImage"] }
+# person masks are returned as encoded grayscale PNG
+png = { version = "0.17", optional = true }
 objc2-image-io = { version = "0.3", optional = true }
 objc2-speech = { version = "0.3", optional = true }
 objc2-avf-audio = { version = "0.3", optional = true }
@@ -118,7 +122,7 @@ block2 = "0.6"
 # window: the title bar, its buttons and their placement; browser_view:
 # input inside a view, its context menu, and a page's file-upload panel.
 # Same version Tauri already builds, so nothing new ships.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSWorkspace", "NSResponder", "NSView", "NSWindow", "NSControl", "NSButton", "NSEvent", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSApplication", "NSGraphics", "NSMenu", "NSMenuItem", "NSUserInterfaceItemIdentification"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSWorkspace", "NSPasteboard", "NSBitmapImageRep", "NSImageRep", "NSResponder", "NSView", "NSWindow", "NSControl", "NSButton", "NSEvent", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSApplication", "NSGraphics", "NSMenu", "NSMenuItem", "NSUserInterfaceItemIdentification"] }
 # browser: clearing a session's WKWebsiteDataStore, the page's
 # back/forward state, and closing popups that call window.close();
 # browser_view: its own navigation/UI delegates, rules and page scripts. Same version wry already builds.

@@ -20,6 +20,7 @@ to see what actually exists vs. what's just planned.
 | Attention       | ⚠     | ⏳      | ⏳    | Draft    |
 | PageZoom        | 🧪    | ⏳      | ⏳    | Draft    |
 | KeepAwake       | 🧪    | ⏳      | ⏳    | Draft    |
+| Clipboard       | 🧪    | ⏳      | ⏳    | Draft    |
 | Microphone      | 🧪    | ⏳      | ⏳    | Draft    |
 | Vision          | 🧪    | ⚠       | ⏳    | Draft    |
 | Speech          | 🧪    | ⏳      | ⏳    | Draft    |
@@ -30,6 +31,9 @@ to see what actually exists vs. what's just planned.
 | Browser         | 🧪    | ⚠       | ⏳    | Draft    |
 | BrowserView     | 🧪    | ⏳      | ⏳    | Draft    |
 | Updates         | 🧪    | ⏳      | ⏳    | Draft    |
+| MediaTools      | 🧪    | ⏳      | ⏳    | Draft    |
+| Shortcuts       | 🧪    | ⏳      | ⏳    | Draft    |
+| Documents       | 🧪    | ⏳      | ⏳    | Draft    |
 | Embeddings      | 🧪    | ⏳      | ⏳    | Draft    |
 | Window          | 🧪    | ⚠       | ⚠     | Draft    |
 | Pdf             | 🧪    | ⏳      | ⏳    | Draft    |
@@ -187,6 +191,10 @@ through the `windows` crate) is written and compile-checked but never run
 `recognizeDocument` (request 23 — paragraphs, tables with spans, lists
 through macOS 26's Swift-only `RecognizeDocumentsRequest`) is verified on
 macOS 26.6; `UNSUPPORTED` on older macOS and Windows.
+`segmentPeople` (chronos request 09 — grayscale PNG person mask via
+`VNGeneratePersonSegmentationRequest`, fast and accurate levels) is verified
+in-process on macOS 26.6 (~14 ms/frame fast at 1080p); not yet called from a
+running app, `UNSUPPORTED` on Windows and Linux.
 
 `speech` (mneme request 19 — `transcribe(reference, {locale},
 onProgress)`, `cancel()`, `locales()`) is verified on macOS 26 through

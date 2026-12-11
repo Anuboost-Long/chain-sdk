@@ -4,10 +4,13 @@
 //! established for rusqlite. There is no per-OS branching here.
 
 use std::collections::hash_map::RandomState;
-use std::fs;
+use std::collections::HashMap;
+use std::fs::{self, File};
 use std::hash::{BuildHasher, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -343,14 +346,11 @@ fn with_allowed_extension(path: PathBuf, extensions: &[String]) -> PathBuf {
 }
 
 /// Shows the OS save panel attached to `parent` — every call, never a
-/// remembered location — and writes `bytes` where the user chose. Returns
-/// the chosen file name (never the path), or `None` on cancel. See
-/// CONTRACT.md's `save()` section.
-pub async fn save<W: HasWindowHandle + HasDisplayHandle + ?Sized>(
+/// remembered location. `None` on cancel.
+async fn choose_save_path<W: HasWindowHandle + HasDisplayHandle + ?Sized>(
     parent: &W,
-    bytes: &[u8],
     options: &SaveOptions,
-) -> Result<Option<String>, PickError> {
+) -> Result<Option<PathBuf>, PickError> {
     validate_extensions(&options.extensions)?;
     let _open = open_panel_guard()?;
 
@@ -365,10 +365,136 @@ pub async fn save<W: HasWindowHandle + HasDisplayHandle + ?Sized>(
     let Some(handle) = dialog.save_file().await else {
         return Ok(None);
     };
+    Ok(Some(with_allowed_extension(handle.path().to_path_buf(), &options.extensions)))
+}
 
-    let path = with_allowed_extension(handle.path().to_path_buf(), &options.extensions);
+fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Shows the OS save panel and writes `bytes` where the user chose.
+/// Returns the chosen file name (never the path), or `None` on cancel. See
+/// CONTRACT.md's `save()` section.
+pub async fn save<W: HasWindowHandle + HasDisplayHandle + ?Sized>(
+    parent: &W,
+    bytes: &[u8],
+    options: &SaveOptions,
+) -> Result<Option<String>, PickError> {
+    let Some(path) = choose_save_path(parent, options).await? else {
+        return Ok(None);
+    };
     fs::write(&path, bytes).map_err(|e| PickError::Other(format!("couldn't save the file: {e}")))?;
-    Ok(Some(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+    Ok(Some(file_name(&path)))
+}
+
+struct OpenSave {
+    window: String,
+    file: File,
+    temp: PathBuf,
+    target: PathBuf,
+}
+
+/// The files being written by `saveStream()`, each to a hidden temporary
+/// file beside its chosen name until `finish` moves it into place. See
+/// CONTRACT.md's `saveStream()` section.
+#[derive(Default)]
+pub struct SaveStreams(Mutex<HashMap<String, OpenSave>>);
+
+pub struct SaveStreamStart {
+    pub id: String,
+    pub name: String,
+}
+
+fn closed_stream() -> PickError {
+    PickError::InvalidArgument("this save stream is finished, abandoned or failed".to_string())
+}
+
+fn create_temp(dir: &Path) -> std::io::Result<(File, PathBuf)> {
+    let temp = dir.join(format!(".chain-save-{}.part", generate_id()));
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        open.attributes(0x2); // FILE_ATTRIBUTE_HIDDEN
+    }
+    Ok((open.open(&temp)?, temp))
+}
+
+impl SaveStreams {
+    /// Shows the save panel; once confirmed, opens the temporary file.
+    pub async fn begin<W: HasWindowHandle + HasDisplayHandle + ?Sized>(
+        &self,
+        parent: &W,
+        window: &str,
+        options: &SaveOptions,
+    ) -> Result<Option<SaveStreamStart>, PickError> {
+        let Some(target) = choose_save_path(parent, options).await? else {
+            return Ok(None);
+        };
+        self.open_at(window, target).map(Some)
+    }
+
+    fn open_at(&self, window: &str, target: PathBuf) -> Result<SaveStreamStart, PickError> {
+        let dir = target.parent().unwrap_or(Path::new("."));
+        let (file, temp) =
+            create_temp(dir).map_err(|e| PickError::Other(format!("couldn't save the file: {e}")))?;
+        let name = file_name(&target);
+        let id = generate_id();
+        let open = OpenSave { window: window.to_string(), file, temp, target };
+        self.0.lock().expect("save streams mutex poisoned").insert(id.clone(), open);
+        Ok(SaveStreamStart { id, name })
+    }
+
+    /// A failed write closes the stream and removes its temporary file.
+    pub fn write(&self, id: &str, chunk: &[u8]) -> Result<(), PickError> {
+        let mut streams = self.0.lock().expect("save streams mutex poisoned");
+        let open = streams.get_mut(id).ok_or_else(closed_stream)?;
+        if let Err(e) = open.file.write_all(chunk) {
+            if let Some(failed) = streams.remove(id) {
+                discard(failed);
+            }
+            return Err(PickError::Other(format!("couldn't save the file: {e}")));
+        }
+        Ok(())
+    }
+
+    /// Moves the finished file over its chosen name. On failure the
+    /// temporary file goes and any earlier file stays.
+    pub fn finish(&self, id: &str) -> Result<String, PickError> {
+        let open = self.0.lock().expect("save streams mutex poisoned").remove(id).ok_or_else(closed_stream)?;
+        let OpenSave { file, temp, target, .. } = open;
+        let moved = file.sync_all().and_then(|()| {
+            drop(file);
+            fs::rename(&temp, &target)
+        });
+        match moved {
+            Ok(()) => Ok(file_name(&target)),
+            Err(e) => {
+                let _ = fs::remove_file(&temp);
+                Err(PickError::Other(format!("couldn't save the file: {e}")))
+            }
+        }
+    }
+
+    /// Idempotent: an unknown or already closed id is not an error.
+    pub fn abandon(&self, id: &str) {
+        let open = self.0.lock().expect("save streams mutex poisoned").remove(id);
+        open.into_iter().for_each(discard);
+    }
+
+    pub fn abandon_window(&self, window: &str) {
+        let mut streams = self.0.lock().expect("save streams mutex poisoned");
+        let ids: Vec<String> =
+            streams.iter().filter(|(_, open)| open.window == window).map(|(id, _)| id.clone()).collect();
+        ids.iter().filter_map(|id| streams.remove(id)).for_each(discard);
+    }
+}
+
+fn discard(open: OpenSave) {
+    let OpenSave { file, temp, .. } = open;
+    drop(file);
+    let _ = fs::remove_file(temp);
 }
 
 /// Shows the OS open-file picker attached to `parent` — a sheet on macOS —
@@ -565,6 +691,112 @@ mod tests {
 
         let reference = files.write(b"data", None).unwrap();
         assert!(!reference.contains('.'));
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    fn created_temp_dir() -> PathBuf {
+        let dir = temp_dir();
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn start_stream(streams: &SaveStreams, target: &Path) -> String {
+        streams.open_at("main", target.to_path_buf()).unwrap().id
+    }
+
+    fn leftovers(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> =
+            fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn save_stream_shows_nothing_at_the_chosen_name_until_finish() {
+        let dir = created_temp_dir();
+        let target = dir.join("export.csv");
+        fs::write(&target, b"old").unwrap();
+        let streams = SaveStreams::default();
+
+        let id = start_stream(&streams, &target);
+        streams.write(&id, b"new ").unwrap();
+        streams.write(&id, b"file").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+
+        assert_eq!(streams.finish(&id).unwrap(), "export.csv");
+        assert_eq!(fs::read(&target).unwrap(), b"new file");
+        assert_eq!(leftovers(&dir), ["export.csv"]);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn abandoning_a_save_stream_leaves_no_file_and_keeps_an_earlier_one() {
+        let dir = created_temp_dir();
+        let kept = dir.join("kept.csv");
+        fs::write(&kept, b"old").unwrap();
+        let streams = SaveStreams::default();
+
+        let over_existing = start_stream(&streams, &kept);
+        streams.write(&over_existing, b"partial").unwrap();
+        streams.abandon(&over_existing);
+        streams.abandon(&over_existing);
+
+        let fresh = start_stream(&streams, &dir.join("fresh.csv"));
+        streams.write(&fresh, b"partial").unwrap();
+        streams.abandon(&fresh);
+
+        assert_eq!(leftovers(&dir), ["kept.csv"]);
+        assert_eq!(fs::read(&kept).unwrap(), b"old");
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_closed_save_stream_accepts_nothing_more() {
+        let dir = created_temp_dir();
+        let streams = SaveStreams::default();
+        let id = start_stream(&streams, &dir.join("a.csv"));
+        streams.finish(&id).unwrap();
+
+        assert!(matches!(streams.write(&id, b"x"), Err(PickError::InvalidArgument(_))));
+        assert!(matches!(streams.finish(&id), Err(PickError::InvalidArgument(_))));
+        streams.abandon(&id);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_finish_removes_the_temporary_file_and_keeps_the_old_one() {
+        let dir = created_temp_dir();
+        let target = dir.join("export.csv");
+        fs::create_dir(&target).unwrap();
+        let streams = SaveStreams::default();
+
+        let id = start_stream(&streams, &target);
+        streams.write(&id, b"data").unwrap();
+        assert!(matches!(streams.finish(&id), Err(PickError::Other(_))));
+
+        assert_eq!(leftovers(&dir), ["export.csv"]);
+        assert!(target.is_dir());
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn closing_a_window_abandons_only_its_save_streams() {
+        let dir = created_temp_dir();
+        let streams = SaveStreams::default();
+        let closing = streams.open_at("closing", dir.join("a.csv")).unwrap().id;
+        let staying = streams.open_at("staying", dir.join("b.csv")).unwrap().id;
+
+        streams.abandon_window("closing");
+
+        assert!(streams.write(&closing, b"x").is_err());
+        streams.write(&staying, b"x").unwrap();
+        streams.finish(&staying).unwrap();
+        assert_eq!(leftovers(&dir), ["b.csv"]);
 
         fs::remove_dir_all(&dir).ok();
     }

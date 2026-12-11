@@ -18,6 +18,8 @@ pub struct FoldersState {
     watches: Mutex<HashMap<String, (String, FolderWatch)>>,
     // Webviews with at least one onDrop() subscriber.
     accepting_drops: Mutex<HashSet<String>>,
+    // Webviews with at least one onDrag() subscriber.
+    watching_drags: Mutex<HashSet<String>>,
 }
 
 // The SDK maps these prefixes onto ChainErrorCode — see packages/sdk/src/folders.ts.
@@ -105,6 +107,16 @@ pub fn folders_accept_drops(webview: tauri::Webview, state: tauri::State<Folders
 }
 
 #[tauri::command]
+pub fn folders_watch_drags(webview: tauri::Webview, state: tauri::State<FoldersState>, watch: bool) {
+    let mut watching = state.watching_drags.lock().expect("folders mutex poisoned");
+    if watch {
+        watching.insert(webview.label().to_string());
+    } else {
+        watching.remove(webview.label());
+    }
+}
+
+#[tauri::command]
 pub async fn folders_list(
     app: tauri::AppHandle,
     path: String,
@@ -123,6 +135,16 @@ pub async fn folders_stat(app: tauri::AppHandle, path: String) -> Result<Entry, 
 #[tauri::command]
 pub async fn folders_exists(app: tauri::AppHandle, path: String) -> Result<bool, String> {
     off_main(&app, move |f| f.exists(&path)).await
+}
+
+// Allows the asset protocol to serve this one file (it answers range
+// requests, so a long video seeks), then returns its path for the SDK's
+// `convertFileSrc`.
+#[tauri::command]
+pub async fn folders_serve_path(app: tauri::AppHandle, path: String) -> Result<String, String> {
+    let real = off_main(&app, move |f| f.readable_file(&path)).await?;
+    app.asset_protocol_scope().allow_file(&real).map_err(|e| e.to_string())?;
+    Ok(real.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -216,16 +238,70 @@ pub fn release_page(webview: &tauri::Webview) {
     let state = webview.state::<FoldersState>();
     state.watches.lock().expect("folders mutex poisoned").retain(|_, (owner, _)| owner != webview.label());
     state.accepting_drops.lock().expect("folders mutex poisoned").remove(webview.label());
+    state.watching_drags.lock().expect("folders mutex poisoned").remove(webview.label());
 }
 
-/// Grants what's dropped onto a window whose page subscribed with onDrop().
-pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
-    let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event else { return };
-    let state = window.state::<FoldersState>();
-    if !state.accepting_drops.lock().expect("folders mutex poisoned").contains(window.label()) {
+// What a drag in progress looks like to the page: phase, pointer in page
+// CSS pixels, and (at the start) how many items and whether any is a folder.
+// Nothing is granted here; only a drop grants.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DragPayload {
+    phase: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_folder: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dropped: Option<bool>,
+}
+
+fn emit_drag<R: Runtime>(webview: &tauri::Webview<R>, payload: DragPayload) {
+    let _ = webview.emit_to(tauri::EventTarget::webview(webview.label()), "chain://folders-drag", payload);
+}
+
+fn report_drag<R: Runtime>(window: &tauri::Webview<R>, event: &tauri::DragDropEvent) {
+    let scale = window.window().scale_factor().unwrap_or(1.0);
+    let blank = DragPayload { phase: "", x: None, y: None, count: None, has_folder: None, dropped: None };
+    match event {
+        tauri::DragDropEvent::Enter { paths, position } => emit_drag(
+            window,
+            DragPayload {
+                phase: "start",
+                x: Some(position.x / scale),
+                y: Some(position.y / scale),
+                count: Some(paths.len()),
+                has_folder: Some(paths.iter().any(|path| path.is_dir())),
+                ..blank
+            },
+        ),
+        tauri::DragDropEvent::Over { position } => {
+            emit_drag(window, DragPayload { phase: "move", x: Some(position.x / scale), y: Some(position.y / scale), ..blank })
+        }
+        tauri::DragDropEvent::Leave => emit_drag(window, DragPayload { phase: "end", dropped: Some(false), ..blank }),
+        tauri::DragDropEvent::Drop { .. } => emit_drag(window, DragPayload { phase: "end", dropped: Some(true), ..blank }),
+        _ => {}
+    }
+}
+
+/// Reports a drag in progress to a webview whose page subscribed with onDrag(),
+/// and grants what's dropped onto one whose page subscribed with onDrop().
+/// Tauri 2 reports OS drags per webview (WebviewEvent), not per window.
+pub fn on_webview_event<R: Runtime>(webview: &tauri::Webview<R>, event: &tauri::WebviewEvent) {
+    let tauri::WebviewEvent::DragDrop(drag) = event else { return };
+    let state = webview.state::<FoldersState>();
+    if state.watching_drags.lock().expect("folders mutex poisoned").contains(webview.label()) {
+        report_drag(webview, drag);
+    }
+    let tauri::DragDropEvent::Drop { paths, .. } = drag else { return };
+    if !state.accepting_drops.lock().expect("folders mutex poisoned").contains(webview.label()) {
         return;
     }
-    let Ok(folders) = folders(window.app_handle()) else { return };
+    let Ok(folders) = folders(webview.app_handle()) else { return };
     let grants: Vec<Grant> = paths
         .iter()
         .filter_map(|path| match folders.grant(path, GrantSource::Dropped) {
@@ -237,6 +313,6 @@ pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::Win
         })
         .collect();
     if !grants.is_empty() {
-        let _ = window.emit_to(tauri::EventTarget::webview(window.label()), "chain://folders-dropped", grants);
+        let _ = webview.emit_to(tauri::EventTarget::webview(webview.label()), "chain://folders-dropped", grants);
     }
 }

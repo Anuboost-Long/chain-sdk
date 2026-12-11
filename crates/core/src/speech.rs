@@ -23,6 +23,8 @@ pub enum SpeechError {
     /// The file has no sound track.
     NotFound(String),
     PermissionDenied(String),
+    /// A bad option, e.g. a time range that ends before it starts.
+    InvalidArgument(String),
     Cancelled,
     Other(String),
 }
@@ -35,11 +37,85 @@ pub struct Segment {
     pub text: String,
 }
 
+/// One recognized word with its time, in milliseconds from the start of the file.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WordTiming {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// Which recognizer produced a transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum EngineUsed {
+    System,
+    Model {
+        #[serde(rename = "modelId")]
+        model_id: String,
+    },
+}
+
 #[derive(Debug, Serialize)]
 pub struct Transcript {
     pub text: String,
     pub segments: Vec<Segment>,
+    /// Only when `Options::words` asked for them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<WordTiming>>,
     pub locale: String,
+    pub engine: EngineUsed,
+}
+
+/// A part of the file, in milliseconds from its start.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeRange {
+    pub from_ms: u64,
+    pub to_ms: u64,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Options<'a> {
+    pub locale: Option<&'a str>,
+    pub words: bool,
+    pub range: Option<TimeRange>,
+}
+
+impl Options<'_> {
+    fn checked_range(&self) -> Result<Option<TimeRange>, SpeechError> {
+        match self.range {
+            Some(range) if range.from_ms >= range.to_ms => {
+                Err(SpeechError::InvalidArgument("the time range must end after it starts".to_string()))
+            }
+            range => Ok(range),
+        }
+    }
+}
+
+/// Moves every time in `transcript` later by `by_ms`: a range's times count
+/// from the start of the file, not from the start of the range.
+fn shift_times(transcript: &mut Transcript, by_ms: u64) {
+    for segment in &mut transcript.segments {
+        segment.start_ms += by_ms;
+        segment.end_ms += by_ms;
+    }
+    for word in transcript.words.iter_mut().flatten() {
+        word.start_ms += by_ms;
+        word.end_ms += by_ms;
+    }
+}
+
+fn word_timings(words: &[Word]) -> Vec<WordTiming> {
+    words
+        .iter()
+        .map(|w| WordTiming {
+            text: w.text.clone(),
+            start_ms: (w.start * 1000.0).round() as u64,
+            end_ms: (w.end * 1000.0).round() as u64,
+        })
+        .collect()
 }
 
 /// One recognized word (or punctuation-carrying token) with its timing, in seconds.
@@ -320,7 +396,13 @@ mod analyzer {
             return Err(to_error(status, payload));
         }
         let recognized: Recognized = serde_json::from_str(&payload).map_err(|e| SpeechError::Other(e.to_string()))?;
-        Ok(Transcript { text: recognized.text, segments: group_words(&recognized.words), locale: recognized.locale })
+        Ok(Transcript {
+            text: recognized.text,
+            segments: group_words(&recognized.words),
+            words: Some(word_timings(&recognized.words)),
+            locale: recognized.locale,
+            engine: EngineUsed::System,
+        })
     }
 
 }
@@ -536,12 +618,18 @@ mod legacy {
             match outcome {
                 Ok((words, text)) => {
                     on_progress(1.0);
-                    Ok(Transcript { text, segments: group_words(&words), locale: tag })
+                    Ok(Transcript {
+                        text,
+                        segments: group_words(&words),
+                        words: Some(word_timings(&words)),
+                        locale: tag,
+                        engine: EngineUsed::System,
+                    })
                 }
                 // Audio with no speech ends in an error, not an empty result.
                 Err(message) if message.contains("No speech detected") => {
                     on_progress(1.0);
-                    Ok(Transcript { text: String::new(), segments: Vec::new(), locale: tag })
+                    Ok(Transcript { text: String::new(), segments: Vec::new(), words: Some(Vec::new()), locale: tag, engine: EngineUsed::System })
                 }
                 Err(message) if message.contains("Dictation are disabled") => Err(SpeechError::PermissionDenied(
                     "on-device speech recognition needs Dictation — turn it on in System Settings → Keyboard → Dictation"
@@ -564,11 +652,16 @@ enum Input<'a> {
 
 #[cfg(target_os = "macos")]
 impl<'a> Input<'a> {
-    fn of(audio: &'a Path) -> Result<Self, SpeechError> {
+    fn of(audio: &'a Path, range: Option<TimeRange>) -> Result<Self, SpeechError> {
         use objc2::AllocAnyThread;
         use objc2_avf_audio::AVAudioFile;
         use objc2_foundation::{NSString, NSURL};
 
+        if let Some(range) = range {
+            let mut sound = Sound::open(audio)?;
+            sound.window(range.from_ms, range.to_ms);
+            return Ok(Input::Decoded(sound));
+        }
         let readable = objc2::rc::autoreleasepool(|_| {
             let url = NSURL::fileURLWithPath(&NSString::from_str(&audio.to_string_lossy()));
             unsafe { AVAudioFile::initForReading_error(AVAudioFile::alloc(), &url) }.is_ok_and(|file| unsafe { file.length() } > 0)
@@ -578,14 +671,22 @@ impl<'a> Input<'a> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn transcribe(audio: &Path, locale: Option<&str>, on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
+pub fn transcribe(audio: &Path, options: &Options, on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
+    let range = options.checked_range()?;
     let _running = RunningGuard::acquire()?;
-    let input = Input::of(audio)?;
-    if analyzer::available() {
-        analyzer::transcribe(input, locale, on_progress)
+    let input = Input::of(audio, range)?;
+    let mut transcript = if analyzer::available() {
+        analyzer::transcribe(input, options.locale, on_progress)?
     } else {
-        legacy::transcribe(input, locale, on_progress)
+        legacy::transcribe(input, options.locale, on_progress)?
+    };
+    if let Some(range) = range {
+        shift_times(&mut transcript, range.from_ms);
     }
+    if !options.words {
+        transcript.words = None;
+    }
+    Ok(transcript)
 }
 
 #[cfg(target_os = "macos")]
@@ -608,7 +709,8 @@ pub fn locales() -> Result<Vec<String>, SpeechError> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn transcribe(_audio: &Path, _locale: Option<&str>, _on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
+pub fn transcribe(_audio: &Path, options: &Options, _on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
+    options.checked_range()?;
     let _running = RunningGuard::acquire()?;
     Err(SpeechError::Unsupported(
         "this platform has no built-in speech engine — install a speech model and pass it as `engine`".to_string(),
@@ -625,11 +727,21 @@ pub fn cancel() {
 pub fn transcribe_with_engine(
     audio: &Path,
     engine: &crate::sherpa::Engine,
-    locale: Option<&str>,
+    options: &Options,
     on_progress: impl FnMut(f64),
 ) -> Result<Transcript, SpeechError> {
+    let range = options.checked_range()?;
+    if options.words {
+        return Err(SpeechError::Unsupported("installed speech models don't report word times yet".to_string()));
+    }
     let _running = RunningGuard::acquire()?;
-    crate::sherpa::transcribe(audio, engine, locale, &|| CANCEL_REQUESTED.load(Ordering::SeqCst), on_progress)
+    let mut transcript =
+        crate::sherpa::transcribe(audio, engine, options.locale, range, &|| CANCEL_REQUESTED.load(Ordering::SeqCst), on_progress)?;
+    if let Some(range) = range {
+        shift_times(&mut transcript, range.from_ms);
+    }
+    transcript.engine = EngineUsed::Model { model_id: engine.model_id.clone() };
+    Ok(transcript)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -676,6 +788,52 @@ mod tests {
     }
 
     #[test]
+    fn a_range_must_end_after_it_starts() {
+        let options = |from_ms, to_ms| Options { range: Some(TimeRange { from_ms, to_ms }), ..Options::default() };
+        assert!(options(1000, 2000).checked_range().unwrap().is_some());
+        assert!(matches!(options(2000, 2000).checked_range(), Err(SpeechError::InvalidArgument(_))));
+        assert!(matches!(options(3000, 2000).checked_range(), Err(SpeechError::InvalidArgument(_))));
+        assert!(Options::default().checked_range().unwrap().is_none());
+    }
+
+    #[test]
+    fn shifting_moves_segments_and_words_from_the_start_of_the_file() {
+        let words = vec![word("hello", 0.5, 0.9), word("there", 1.0, 1.4)];
+        let mut transcript = Transcript {
+            text: "hello there".to_string(),
+            segments: group_words(&words),
+            words: Some(word_timings(&words)),
+            locale: "en-US".to_string(),
+            engine: EngineUsed::System,
+        };
+        shift_times(&mut transcript, 60_000);
+        assert_eq!((transcript.segments[0].start_ms, transcript.segments[0].end_ms), (60_500, 61_400));
+        let timed = transcript.words.unwrap();
+        assert_eq!((timed[1].start_ms, timed[1].end_ms), (61_000, 61_400));
+    }
+
+    #[test]
+    fn a_transcript_reports_its_engine_and_leaves_out_words_nobody_asked_for() {
+        let transcript = |engine, words| Transcript {
+            text: String::new(),
+            segments: Vec::new(),
+            words,
+            locale: "en-US".to_string(),
+            engine,
+        };
+        let system = serde_json::to_value(transcript(EngineUsed::System, None)).unwrap();
+        assert_eq!(system["engine"], serde_json::json!({ "kind": "system" }));
+        assert!(system.get("words").is_none());
+        let model = serde_json::to_value(transcript(
+            EngineUsed::Model { model_id: "whisper-base".to_string() },
+            Some(vec![WordTiming { text: "a".to_string(), start_ms: 1, end_ms: 2 }]),
+        ))
+        .unwrap();
+        assert_eq!(model["engine"], serde_json::json!({ "kind": "model", "modelId": "whisper-base" }));
+        assert_eq!(model["words"][0], serde_json::json!({ "text": "a", "startMs": 1, "endMs": 2 }));
+    }
+
+    #[test]
     fn converts_locale_identifiers() {
         assert_eq!(to_bcp47("en_US"), "en-US");
         assert_eq!(to_locale_identifier("zh-Hans-CN"), "zh_Hans_CN");
@@ -707,7 +865,8 @@ mod tests {
     }
 
     /// The OS engine, only when CHAIN_TEST_SYSTEM_SPEECH is set (it may
-    /// download the en-US model; macOS only).
+    /// download the en-US model; macOS only). Run with `--test-threads=1`:
+    /// the engine takes one transcription at a time.
     #[cfg(target_os = "macos")]
     #[test]
     fn system_engine_transcribes_video_and_opus() {
@@ -715,8 +874,35 @@ mod tests {
             eprintln!("skipped: set CHAIN_TEST_SYSTEM_SPEECH to run against the OS engine");
             return;
         }
-        transcribes_every_container("system", |path, progress| transcribe(path, Some("en-US"), progress));
-        assert!(matches!(transcribe(&fixture("silent.mp4"), Some("en-US"), |_| {}), Err(SpeechError::NotFound(_))));
+        let options = Options { locale: Some("en-US"), ..Options::default() };
+        transcribes_every_container("system", |path, progress| transcribe(path, &options, progress));
+        assert!(matches!(transcribe(&fixture("silent.mp4"), &options, |_| {}), Err(SpeechError::NotFound(_))));
+    }
+
+    /// Words and a time range on the OS engine, same switch as above. The
+    /// fixture says the sentence in about the first 3.3 s; asking for
+    /// 1.0-3.3 s must give times from the start of the file, not the range.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_engine_gives_word_times_and_honours_a_range() {
+        if std::env::var_os("CHAIN_TEST_SYSTEM_SPEECH").is_none() {
+            eprintln!("skipped: set CHAIN_TEST_SYSTEM_SPEECH to run against the OS engine");
+            return;
+        }
+        let whole = Options { locale: Some("en-US"), words: true, ..Options::default() };
+        let all = transcribe(&fixture("lecture.mp4"), &whole, |_| {}).unwrap();
+        assert_eq!(all.engine, EngineUsed::System);
+        assert!(all.words.as_ref().is_some_and(|w| w.len() >= 6), "{:?}", all.words);
+
+        let part = Options { range: Some(TimeRange { from_ms: 1000, to_ms: 3300 }), ..whole };
+        let later = transcribe(&fixture("lecture.mp4"), &part, |_| {}).unwrap();
+        let words = later.words.unwrap();
+        assert!(!words.is_empty() && words.len() < all.words.unwrap().len());
+        assert!(words.iter().all(|w| w.start_ms >= 900 && w.end_ms <= 3700), "{words:?}");
+        assert!(later.segments[0].start_ms >= 900, "{:?}", later.segments);
+
+        let without = Options { words: false, ..whole };
+        assert!(transcribe(&fixture("lecture.mp4"), &without, |_| {}).unwrap().words.is_none());
     }
 
     /// Whisper base through sherpa-onnx, only when CHAIN_TEST_SPEECH_MODELS
@@ -738,10 +924,12 @@ mod tests {
                 language: None,
             },
             vad_model: dir.join("silero-vad/silero_vad.onnx"),
+            model_id: "whisper-base".to_string(),
         };
-        transcribes_every_container("whisper", |path, progress| transcribe_with_engine(path, &engine, Some("en-US"), progress));
+        let options = Options { locale: Some("en-US"), ..Options::default() };
+        transcribes_every_container("whisper", |path, progress| transcribe_with_engine(path, &engine, &options, progress));
         assert!(matches!(
-            transcribe_with_engine(&fixture("silent.mp4"), &engine, None, |_| {}),
+            transcribe_with_engine(&fixture("silent.mp4"), &engine, &Options::default(), |_| {}),
             Err(SpeechError::NotFound(_))
         ));
     }

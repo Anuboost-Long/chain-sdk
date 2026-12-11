@@ -17,7 +17,7 @@ libc `realpath(3)` (what `std::fs::canonicalize` calls) on macOS both
 resolves symlinks (`/var` → `/private/var`, `/tmp` → `/private/tmp`) and
 **returns each existing component in its on-disk case** on a
 case-insensitive APFS volume. Checked: `realpath FOO` for a folder `Foo`
-prints `…/Foo`. (Python's `os.path.realpath` does *not* correct case;
+prints `…/Foo`. (Python's `os.path.realpath` does _not_ correct case;
 don't use it to reason about this.)
 
 So the grant check is a plain component-wise `starts_with` on canonical
@@ -115,7 +115,26 @@ only while the page has an `onDrop()` subscriber (`folders_accept_drops`),
 and the flag is cleared when the page reloads (`release_page` in the
 page-load hook). **Not verified end to end**: it needs a real drag.
 
+## Playing a granted file (`url`, `canPlay`)
+
+Tauri 2's asset protocol (`protocol/asset.rs`) answers `Range` with 206
+and `Content-Range`, and `AssetProtocolScope::allow_file` adds one path
+at runtime. `url()` allows the canonical path, because the protocol
+canonicalises before matching the scope. WKWebView plays MP4/MOV (H.264,
+and HEVC on supported hardware), and WebM only on recent macOS. MKV is
+not supported. This is the expected behaviour, **not yet measured for
+every container**: run `canPlay()` on one file per container and codec and
+record the results here.
+
+Verified in a real dev window by chronos (5 Dec 2026): a 2.42 GB H.264 4K MP4
+picked through the native picker loads through `url()`, plays at 1.5x, and
+seeks in about 170 ms, exactly. The first seek after load took about 9 s
+because that file had its `moov` atom at the end (not fast-start); that is
+how WebKit reads such a file, not the protocol. `canPlay()` on it: playable.
+
 ## Not verified
+
+- `canPlay()` results per container and codec.
 
 - A real TCC denial (`PERMISSION_DENIED`).
 - Drag-and-drop granting.

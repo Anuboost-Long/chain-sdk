@@ -232,6 +232,102 @@ pub fn on_window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEven
     report(window, tracked);
 }
 
+// More windows of the same app, each a route of the same page bundle. Their
+// labels start with `app-` (the capability file lists `app-*`), and the
+// terminal, folders and the rest work in them as in the main window.
+const EXTRA_PREFIX: &str = "app-";
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenArgs {
+    id: String,
+    route: String,
+    title: Option<String>,
+    width: Option<f64>,
+    height: Option<f64>,
+}
+
+/// Opens the window `id`, or brings it forward when it's already open.
+#[tauri::command]
+pub async fn window_open(app: tauri::AppHandle, state: tauri::State<'_, WindowState>, options: OpenArgs) -> Result<(), String> {
+    let valid_id = !options.id.is_empty()
+        && options.id.len() <= 40
+        && options.id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !valid_id || !options.route.starts_with('/') {
+        return Err("INVALID_ARGUMENT: id is lowercase letters, digits and dashes; route starts with \"/\"".to_string());
+    }
+    let label = format!("{EXTRA_PREFIX}{}", options.id);
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        return existing.set_focus().map_err(|e| e.to_string());
+    }
+    let url = tauri::WebviewUrl::App(options.route.trim_start_matches('/').into());
+    let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, url)
+        .title(options.title.unwrap_or_else(|| app.package_info().name.clone()));
+    if let (Some(width), Some(height)) = (options.width, options.height) {
+        builder = builder.inner_size(width, height);
+    }
+    let webview_window = builder.build().map_err(|e| e.to_string())?;
+    let window = webview_window.as_ref().window().clone();
+    let chrome = Chrome::from_package_json(PACKAGE_JSON).map_err(|e| e.0)?;
+    let tracked = on_main(&window, move |window| {
+        apply(window, &chrome, &Chrome::default())?;
+        Ok::<_, String>(Tracked { insets: measure(window, &chrome), full_screen: false, chrome, awaiting: None })
+    })??;
+    state.windows.lock().expect("window state poisoned").insert(label, tracked);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn window_close_other(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    match app.get_webview_window(&format!("{EXTRA_PREFIX}{id}")) {
+        Some(window) => window.close().map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+#[derive(Clone, serde::Serialize)]
+struct MessagePayload {
+    from: String,
+    data: serde_json::Value,
+}
+
+/// To one window by id ("main" for the first), or every other window of the app.
+#[tauri::command]
+pub fn window_send(app: tauri::AppHandle, window: tauri::Window, to: Option<String>, data: serde_json::Value) -> Result<(), String> {
+    let from = window.label().strip_prefix(EXTRA_PREFIX).unwrap_or(window.label()).to_string();
+    let payload = MessagePayload { from, data };
+    let targets: Vec<String> = match to {
+        Some(id) if id == "main" => vec!["main".to_string()],
+        Some(id) => vec![format!("{EXTRA_PREFIX}{id}")],
+        None => app.webview_windows().into_keys().filter(|l| l != window.label() && is_app_window(l)).collect(),
+    };
+    for label in targets {
+        let _ = app.emit_to(tauri::EventTarget::webview(label), "chain://window-message", payload.clone());
+    }
+    Ok(())
+}
+
+/// Closing the first window ends the app, so the others close with it; each
+/// other window closing tells the rest.
+pub fn on_extra_windows<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
+    if !matches!(event, WindowEvent::Destroyed) {
+        return;
+    }
+    let app = window.app_handle();
+    if window.label() == "main" {
+        for (label, other) in app.windows() {
+            if label.starts_with(EXTRA_PREFIX) {
+                let _ = other.destroy();
+            }
+        }
+    } else if let Some(id) = window.label().strip_prefix(EXTRA_PREFIX) {
+        app.state::<WindowState>().windows.lock().expect("window state poisoned").remove(window.label());
+        let _ = app.emit("chain://window-closed", id.to_string());
+    }
+}
+
 #[tauri::command]
 pub fn window_availability() -> core::Availability {
     core::availability()

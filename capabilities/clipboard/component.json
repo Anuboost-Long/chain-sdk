@@ -1,0 +1,16 @@
+{
+	"name": "clipboard",
+	"description": "Reads what is on the system clipboard — its plain text, or its image as PNG bytes — without a page permission prompt or a process spawn.",
+	"status": "draft",
+	"contract": {
+		"semantic": "../../agent-docs/capabilities/clipboard/CONTRACT.md",
+		"structural": "contract.ts"
+	},
+	"platforms": {
+		"macos": "experimental",
+		"windows": "not-started",
+		"linux": "not-planned"
+	},
+	"consumers": ["lazify-chain"],
+	"generalizable": true
+}

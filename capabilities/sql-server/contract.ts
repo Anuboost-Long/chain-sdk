@@ -11,9 +11,8 @@ export interface SqlServerConnectionSettings {
 	instance?: string;
 	/** Initial database. Default: the login's default database. */
 	database?: string;
-	user: string;
-	/** Passed in per call; never stored, logged or echoed (see CONTRACT.md). */
-	password: string;
+	/** How to prove who the person is. Secrets in it are passed in per call; never stored, logged or echoed (see CONTRACT.md). */
+	authentication: SqlServerAuthentication;
 	tls?: {
 		/** Default `true`. `false` is for servers with no TLS at all. */
 		encrypt?: boolean;
@@ -24,8 +23,34 @@ export interface SqlServerConnectionSettings {
 	connectTimeoutMs?: number;
 }
 
+export type SqlServerAuthentication =
+	| { mode: 'sql'; user: string; password: string }
+	/**
+	 * The identity the operating system already holds: the signed-in user on
+	 * Windows, an existing Kerberos ticket on macOS and Linux. No secret.
+	 */
+	| { mode: 'integrated'; servicePrincipalName?: string }
+	/** A domain account. `user` may be `DOMAIN\name`. */
+	| { mode: 'domainPassword'; user: string; password: string; servicePrincipalName?: string }
+	/** A Microsoft Entra access token the app obtained. */
+	| { mode: 'accessToken'; token: string };
+
+export type SqlServerAuthenticationMode = SqlServerAuthentication['mode'];
+
+export type SqlServerAuthenticationSupport = Record<
+	SqlServerAuthenticationMode,
+	| { available: true }
+	| {
+			available: false;
+			/** Plain text for the person, e.g. "Needs Windows or a Kerberos ticket from kinit". */
+			why: string;
+	  }
+>;
+
 export interface SqlServerConnectionInfo {
 	serverVersion: string;
+	/** Who the server says this connection is (`SUSER_SNAME()`), e.g. "CORP\alice" or "sa". Never a secret. */
+	login: string;
 	database: string;
 	encrypted: boolean;
 }
@@ -50,9 +75,15 @@ export interface SqlServerError {
 		| 'TLS_FAILED'
 		| 'CONNECT_TIMEOUT'
 		| 'SESSION_LOST'
-		| 'SQL_ERROR';
+		| 'SQL_ERROR'
+		| 'AUTH_MODE_UNAVAILABLE'
+		| 'NO_TICKET'
+		| 'SPN_NOT_FOUND'
+		| 'CLOCK_SKEW'
+		| 'DOMAIN_CONTROLLER_UNREACHABLE'
+		| 'AUTH_MODE_REFUSED';
 	message: string;
-	/** Present for `SQL_ERROR` and `LOGIN_FAILED`. */
+	/** Present for `SQL_ERROR` and `LOGIN_FAILED` (when the server answered). */
 	server?: SqlServerErrorDetail;
 }
 
@@ -158,6 +189,10 @@ export interface SqlServerQueryOptions {
 export type SqlServerQueryHandler = (event: SqlServerQueryEvent) => void | Promise<void>;
 
 export interface SqlServerApi {
+	authentication: {
+		/** Which modes can work on this machine and build. Callable any time, before any connection exists; no network, no login attempt, no cost beyond a local check. */
+		support(): Promise<SqlServerAuthenticationSupport>;
+	};
 	connections: {
 		/** Opens and closes one connection. Never rejects for a server-side failure: returns `ok: false`. */
 		test(settings: SqlServerConnectionSettings): Promise<SqlServerTestResult>;

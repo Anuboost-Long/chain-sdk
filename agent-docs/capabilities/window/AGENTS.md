@@ -161,3 +161,12 @@ windowButtons: {x: 19, y: 19, width: 60, height: 14}}`. - runtime `titleBarSize`
       mneme.
 - [ ] Windows and Linux — research/WINDOWS.md checklist.
 - [ ] Contract tests under `capabilities/window/tests/`.
+
+## More windows (chronos request 07)
+
+- `window_open`/`window_close_other`/`window_send` in `packages/cli/templates/window.rs`;
+  labels `app-<id>`, granted IPC by `app-*` in `templates/native/capabilities/default.json`.
+- Compiles and typechecks only. Not run: opening a second window, attaching a terminal
+  session from it, closing it without killing the session, main closing the others.
+- Gotcha to check: `WebviewUrl::App("agent")` in dev (devUrl + path) and in a release build
+  (Tauri's index.html fallback for a router path).

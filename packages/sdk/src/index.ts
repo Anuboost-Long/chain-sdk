@@ -3,12 +3,15 @@ import { attention } from './attention';
 import { audioRecorder } from './audio-recorder';
 import { browser } from './browser';
 import { browserView } from './browser-view';
+import { clipboard } from './clipboard';
 import { credentials } from './credentials';
+import { documents } from './documents';
 import { embeddings } from './embeddings';
 import { files } from './files';
 import { folders } from './folders';
 import { http } from './http';
 import { keepAwake } from './keep-awake';
+import { mediaTools } from './media-tools';
 import { models } from './models';
 import { packages } from './packages';
 import { pageZoom } from './page-zoom';
@@ -17,6 +20,7 @@ import { platform } from './platform';
 import { ports } from './ports';
 import { processRunner } from './process-runner';
 import { share } from './share';
+import { shortcuts } from './shortcuts';
 import { speech } from './speech';
 import { sqlServer } from './sql-server';
 import { storage } from './storage';
@@ -35,6 +39,7 @@ export const desktop = {
 	storage,
 	files,
 	folders,
+	documents,
 	http,
 	agentServer,
 	processRunner,
@@ -42,7 +47,9 @@ export const desktop = {
 	ports,
 	attention,
 	pageZoom,
+	clipboard,
 	keepAwake,
+	mediaTools,
 	vision,
 	speech,
 	models,
@@ -56,6 +63,7 @@ export const desktop = {
 	window: appWindow,
 	pdf,
 	share,
+	shortcuts,
 	sqlServer,
 	updates
 };
@@ -81,6 +89,7 @@ export type {
 	NotifyResult
 } from './contracts/attention';
 export type { PageZoomApi } from './contracts/page-zoom';
+export type { ClipboardApi } from './contracts/clipboard';
 export type { KeepAwakeApi, KeepAwakeOptions, KeepAwakeStatus } from './contracts/keep-awake';
 export type {
 	StorageApi,
@@ -102,6 +111,8 @@ export type {
 	FolderGrant,
 	FolderAccess,
 	FolderGrantSource,
+	FolderDragEvent,
+	FolderDragHandler,
 	AppFolderKind,
 	PickFoldersOptions,
 	FolderEntry,
@@ -109,6 +120,8 @@ export type {
 	ListOptions,
 	ReadTextOptions,
 	ReadBytesOptions,
+	PlayCheck,
+	CanPlayOptions,
 	DeleteOptions,
 	WatchOptions,
 	FolderChange,
@@ -166,13 +179,18 @@ export type {
 	DocumentParagraph,
 	RecognizedTable,
 	TableCell,
-	RecognizedList
+	RecognizedList,
+	SegmentPeopleOptions
 } from './contracts/vision';
 export type {
 	SpeechApi,
 	TranscribeOptions,
+	TimeRange,
+	SpeechSource,
 	Transcript,
 	TranscriptSegment,
+	TranscriptWord,
+	TranscriptEngine,
 	SpeechEngine,
 	AsrModelConfig
 } from './contracts/speech';
@@ -270,6 +288,8 @@ export type {
 	WindowApi,
 	WindowAvailability,
 	WindowOptions,
+	OpenWindowOptions,
+	WindowMessage,
 	WindowStartupOptions,
 	ShowWhen,
 	WindowSize,
@@ -304,6 +324,30 @@ export type {
 	ShareAnchor,
 	SharedFile
 } from './contracts/share';
+export type {
+	ShortcutsApi,
+	ShortcutAction,
+	ShortcutHandler,
+	ShortcutsUnsubscribe
+} from './contracts/shortcuts';
+export type {
+	MediaToolsApi,
+	MediaToolName,
+	MediaToolStatus,
+	MediaToolUnavailableReason,
+	MediaToolsNotice,
+	MediaToolRunOptions,
+	MediaToolOutputChunk,
+	MediaToolByteChunk,
+	MediaToolHandle,
+	MediaToolExit
+} from './contracts/media-tools';
+export type {
+	DocumentsApi,
+	DocumentOpenHandler,
+	DocumentsUnsubscribe,
+	OpenedDocument
+} from './contracts/documents';
 export type { CredentialsApi } from './contracts/credentials';
 export type {
 	SqlServerApi,

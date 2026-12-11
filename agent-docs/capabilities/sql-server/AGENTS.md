@@ -31,6 +31,21 @@ Read order: root `AGENTS.md`, `docs/ARCHITECTURE.md`, this file,
   caught per execution and per connect; a panic on another driver path would
   end only that task.
 
+## Decided: domain authentication (request 04, contract only)
+
+- One capability, two first-class platforms: Windows and macOS. Modes:
+  `sql`, `integrated`, `domainPassword`, `accessToken` (see `CONTRACT.md`).
+- `settings.authentication` replaces top-level `user`/`password` (breaking,
+  draft contract; Kbach Studio wires it after reading the contract).
+- Order of work: Windows `integrated` + macOS `integrated` (Kerberos ticket),
+  then `accessToken`, then `domainPassword` (Windows first via `winauth`,
+  macOS NTLMv2 later).
+- One login attempt per test/open/session open; no retry, no mechanism
+  fallback chosen by Chain.
+- Open: Windows `integrated` through upstream `winauth` is NTLM only (not
+  Kerberos). Decide NTLM-first versus our own Negotiate binding
+  (`research/WINDOWS.md`).
+
 ## Test server
 
 Live checks use the Kbach Studio container on `127.0.0.1:14331` (SQL Server
@@ -49,6 +64,14 @@ exercising it in a window. A08 is the app's job.
 ## TODO
 
 - [ ] A real session test for the 4-batch window with a slow consumer in the app.
+- [ ] Domain authentication. Interim, in `packages/sdk/src/sql-server.ts`:
+      `authentication.support()` reports only `sql` as available, a non-`sql`
+      mode rejects `UNSUPPORTED` / `AUTH_MODE_UNAVAILABLE`, and `sql` settings
+      are sent to native as the old top-level `user`/`password`. Replace this
+      with a native `support()` and native settings when the work below lands.
+      Also: native doesn't return `info.login` yet. Sync `packages/sdk/src/contracts/sql-server.ts`,
+      check `libgssapi` against macOS `GSS.framework`, add the fork features,
+      map GSSAPI/SSPI status codes to the reasons, a Kerberos test realm.
 - [ ] Windows and Linux: the rustls handshake against SQL Server, then everything else.
 - [ ] Other driver paths that can still panic on malformed server data (`pre_login.rs`
       parse errors, `column_data/int.rs` odd lengths): turn them into errors.

@@ -8,8 +8,10 @@ mod attention;
 mod browser;
 mod browser_view;
 mod dev_inspector;
+mod documents;
 mod folders;
 mod pdf;
+mod shortcuts;
 mod terminal;
 mod updates;
 mod window;
@@ -108,6 +110,7 @@ fn release_abandoned_work(webview: &tauri::Webview, payload: &tauri::webview::Pa
     if payload.event() == tauri::webview::PageLoadEvent::Started {
         #[cfg(feature = "audio-recorder")]
         chain_core::audio_recorder::cancel();
+        webview.state::<SaveStreamsState>().0.abandon_window(label);
         folders::release_page(webview);
         browser_view::release_page(webview);
         #[cfg(feature = "sql-server")]
@@ -408,6 +411,60 @@ async fn files_save(
         extensions: extensions.unwrap_or_default(),
     };
     chain_core::files::save(&window, &bytes, &options).await.map_err(to_pick_command_error)
+}
+
+#[derive(Default)]
+struct SaveStreamsState(chain_core::files::SaveStreams);
+
+#[derive(serde::Serialize)]
+struct SaveStreamStart {
+    id: String,
+    name: String,
+}
+
+// Shows the save panel once; the file then arrives through
+// files_save_stream_write. See CONTRACT.md's saveStream() section.
+#[tauri::command]
+async fn files_save_stream_open(
+    window: tauri::Window,
+    state: tauri::State<'_, SaveStreamsState>,
+    suggested_name: Option<String>,
+    extensions: Option<Vec<String>>,
+) -> Result<Option<SaveStreamStart>, String> {
+    let options = chain_core::files::SaveOptions {
+        suggested_name,
+        extensions: extensions.unwrap_or_default(),
+    };
+    let started = state.0.begin(&window, window.label(), &options).await.map_err(to_pick_command_error)?;
+    Ok(started.map(|s| SaveStreamStart { id: s.id, name: s.name }))
+}
+
+// The chunk is the raw request body (a JSON number array would turn
+// 512 KB into ~2 MB of text); the stream id travels in a header.
+#[tauri::command]
+async fn files_save_stream_write(
+    state: tauri::State<'_, SaveStreamsState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
+    let tauri::ipc::InvokeBody::Raw(chunk) = request.body() else {
+        return Err("INVALID_ARGUMENT: files_save_stream_write takes the chunk as raw bytes".to_string());
+    };
+    let id = request
+        .headers()
+        .get("chain-save-stream")
+        .and_then(|value| value.to_str().ok())
+        .ok_or("INVALID_ARGUMENT: missing the chain-save-stream header")?;
+    state.0.write(id, chunk).map_err(to_pick_command_error)
+}
+
+#[tauri::command]
+async fn files_save_stream_finish(state: tauri::State<'_, SaveStreamsState>, id: String) -> Result<String, String> {
+    state.0.finish(&id).map_err(to_pick_command_error)
+}
+
+#[tauri::command]
+fn files_save_stream_abandon(state: tauri::State<SaveStreamsState>, id: String) {
+    state.0.abandon(&id);
 }
 
 #[derive(serde::Serialize)]
@@ -850,6 +907,76 @@ fn running_process(
 }
 
 // Async and off the main thread: stopping the tree can take up to 5s.
+// The ffmpeg and ffprobe bundled beside the app (chain.mediaTools in
+// package.json, compiled in as CHAIN_MEDIA_TOOLS). Chain locates and
+// reports them; running reuses process_runner_run, so output, kill and
+// cwd grants behave exactly as in desktop.processRunner. Never PATH.
+// See agent-docs/capabilities/media-tools/.
+fn declared_media_tools() -> Vec<String> {
+    option_env!("CHAIN_MEDIA_TOOLS").and_then(|json| serde_json::from_str(json).ok()).unwrap_or_default()
+}
+
+fn parse_media_tool(name: &str) -> Result<chain_core::media_tools::Tool, String> {
+    chain_core::media_tools::Tool::parse(name).ok_or_else(|| format!("INVALID_ARGUMENT: unknown media tool {name:?}"))
+}
+
+#[tauri::command]
+async fn media_tools_available(tool: String) -> Result<serde_json::Value, String> {
+    use chain_core::media_tools as core;
+    let tool = parse_media_tool(&tool)?;
+    tauri::async_runtime::spawn_blocking(move || match core::locate(tool, &declared_media_tools()) {
+        Err(status) => Ok(status.to_json()),
+        Ok(path) => core::inspect(tool, &path).map(|s| s.to_json()).map_err(|e| match e {
+            core::MediaToolsError::Unsupported(m) => format!("UNSUPPORTED: {m}"),
+            core::MediaToolsError::Other(m) => m,
+        }),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn media_tools_notice() -> Result<chain_core::media_tools::Notice, String> {
+    use chain_core::media_tools as core;
+    tauri::async_runtime::spawn_blocking(|| {
+        core::notice(&declared_media_tools()).map_err(|e| match e {
+            core::MediaToolsError::Unsupported(m) => format!("UNSUPPORTED: {m}"),
+            core::MediaToolsError::Other(m) => m,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn media_tools_run(
+    app: tauri::AppHandle,
+    id: String,
+    tool: String,
+    args: Vec<String>,
+    cwd: Option<String>,
+    bytes: Option<bool>,
+) -> Result<(), String> {
+    let tool = parse_media_tool(&tool)?;
+    let path = chain_core::media_tools::locate(tool, &declared_media_tools()).map_err(|status| {
+        let why = status.to_json()["why"].as_str().unwrap_or("not available").to_string();
+        format!("UNSUPPORTED: {why}")
+    })?;
+    process_runner_run(
+        app.clone(),
+        app.state(),
+        app.state(),
+        id,
+        path.to_string_lossy().into_owned(),
+        args.into_iter().map(ProcessArg::Text).collect(),
+        None,
+        None,
+        cwd,
+        None,
+        bytes,
+    )
+}
+
 #[tauri::command]
 async fn process_runner_kill(state: tauri::State<'_, ProcessRunnerState>, id: String) -> Result<(), String> {
     // Idempotent — a missing id (already exited and cleaned up, or never
@@ -912,6 +1039,29 @@ fn page_zoom_set(webview: tauri::Webview, state: tauri::State<PageZoomState>, fa
 #[tauri::command]
 fn page_zoom_get(webview: tauri::Webview, state: tauri::State<PageZoomState>) -> f64 {
     state.0.lock().expect("page-zoom mutex poisoned").get(webview.label()).copied().unwrap_or(1.0)
+}
+
+// Bridges the clipboard capability contract (capabilities/clipboard in
+// chain-sdk). The image goes back as raw PNG bytes; an empty body means
+// the clipboard holds no image.
+fn to_clipboard_command_error(e: chain_core::clipboard::ClipboardError) -> String {
+    use chain_core::clipboard::ClipboardError::*;
+    match e {
+        Unsupported(m) => format!("UNSUPPORTED: {m}"),
+        Other(m) => m,
+    }
+}
+
+#[tauri::command]
+fn clipboard_read_text() -> Result<Option<String>, String> {
+    chain_core::clipboard::read_text().map_err(to_clipboard_command_error)
+}
+
+#[tauri::command]
+fn clipboard_read_image() -> Result<tauri::ipc::Response, String> {
+    chain_core::clipboard::read_image()
+        .map(|png| tauri::ipc::Response::new(png.unwrap_or_default()))
+        .map_err(to_clipboard_command_error)
 }
 
 // Bridges the keep-awake capability contract (capabilities/keep-awake in
@@ -1501,6 +1651,7 @@ fn to_speech_command_error(e: chain_core::speech::SpeechError) -> String {
         Unavailable(m) => format!("UNAVAILABLE: {m}"),
         NotFound(m) => format!("NOT_FOUND: {m}"),
         PermissionDenied(m) => format!("PERMISSION_DENIED: {m}"),
+        InvalidArgument(m) => format!("INVALID_ARGUMENT: {m}"),
         Cancelled => "CANCELLED: the transcription was cancelled".to_string(),
         Other(m) => m,
     }
@@ -1532,7 +1683,7 @@ fn resolve_engine(models: &chain_core::models::Models, engine: SpeechEngine) -> 
         *file = models.resolve(&engine.model_id, file).map_err(to_models_command_error)?.to_string_lossy().into_owned();
     }
     let vad_model = models.resolve(&engine.vad.model_id, &engine.vad.model).map_err(to_models_command_error)?;
-    Ok(chain_core::sherpa::Engine { asr, vad_model })
+    Ok(chain_core::sherpa::Engine { model_id: engine.model_id, asr, vad_model })
 }
 
 #[cfg(feature = "speech")]
@@ -1542,11 +1693,22 @@ async fn speech_transcribe(
     files_state: tauri::State<'_, FilesState>,
     models_state: tauri::State<'_, ModelsState>,
     id: String,
-    reference: String,
+    reference: Option<String>,
+    path: Option<String>,
     locale: Option<String>,
+    words: Option<bool>,
+    range: Option<chain_core::speech::TimeRange>,
     engine: Option<SpeechEngine>,
 ) -> Result<chain_core::speech::Transcript, String> {
-    let path = with_files(&app, &files_state, |files| files.process_path(&reference))?;
+    let path = match (reference, path) {
+        (Some(reference), None) => with_files(&app, &files_state, |files| files.process_path(&reference))?,
+        (None, Some(path)) => folders::folders(&app)?
+            .readable_file(&path)
+            .map_err(folders::to_folders_command_error)?
+            .to_string_lossy()
+            .into_owned(),
+        _ => return Err("INVALID_ARGUMENT: give either a files reference or a path, not both".to_string()),
+    };
     let engine = match engine {
         Some(engine) => Some(resolve_engine(&models_of(&app, &models_state)?, engine)?),
         None => None,
@@ -1556,9 +1718,10 @@ async fn speech_transcribe(
         let progress = |fraction| {
             let _ = app.emit("chain://speech-progress", SpeechProgressPayload { id: id.clone(), fraction });
         };
+        let options = chain_core::speech::Options { locale: locale.as_deref(), words: words.unwrap_or(false), range };
         match &engine {
-            Some(engine) => chain_core::speech::transcribe_with_engine(path, engine, locale.as_deref(), progress),
-            None => chain_core::speech::transcribe(path, locale.as_deref(), progress),
+            Some(engine) => chain_core::speech::transcribe_with_engine(path, engine, &options, progress),
+            None => chain_core::speech::transcribe(path, &options, progress),
         }
     })
     .await
@@ -1633,6 +1796,18 @@ async fn vision_recognize_document(
 }
 
 #[cfg(feature = "vision")]
+#[tauri::command]
+async fn vision_segment_people(request: tauri::ipc::Request<'_>) -> Result<tauri::ipc::Response, String> {
+    let (image, options) = vision_input(&request)?;
+    let accurate = options.accurate.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || chain_core::vision::segment_people(&image, accurate))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+        .map_err(to_vision_command_error)
+}
+
+#[cfg(feature = "vision")]
 fn vision_input(request: &tauri::ipc::Request<'_>) -> Result<(Vec<u8>, VisionOptions), String> {
     let tauri::ipc::InvokeBody::Raw(image) = request.body() else {
         return Err("INVALID_ARGUMENT: the image must be sent as raw bytes".to_string());
@@ -1668,6 +1843,31 @@ fn __chain_inspector_report(
     dev_inspector::report(&state, ok, result, error);
 }
 
+/// A release build stops on a panic (`panic = "abort"`) and a launched-from-Finder
+/// app has no terminal, so without this the reason is lost. Appends the message,
+/// where it happened and the thread to <logs>/<identifier>/panic.log.
+fn write_panics_to_log(identifier: &str) {
+    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("LOCALAPPDATA")) else { return };
+    let logs = std::path::PathBuf::from(home);
+    #[cfg(target_os = "macos")]
+    let logs = logs.join("Library/Logs");
+    #[cfg(target_os = "linux")]
+    let logs = logs.join(".local/state");
+    let file = logs.join(identifier).join("panic.log");
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(folder) = file.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+            use std::io::Write;
+            let thread = std::thread::current();
+            let _ = writeln!(log, "[{:?}] thread {:?}: {info}", std::time::SystemTime::now(), thread.name());
+        }
+        previous(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // So macOS asks for the microphone etc. as this app, not as the
@@ -1676,6 +1876,7 @@ pub fn run() {
     chain_core::dev_launch::become_responsible_for_itself();
 
     let mut context = tauri::generate_context!();
+    write_panics_to_log(&context.config().identifier);
     window::configure(&mut context).unwrap_or_else(|e| panic!("{e}"));
     updates::configure(&mut context).unwrap_or_else(|e| panic!("{e}"));
 
@@ -1686,6 +1887,7 @@ pub fn run() {
         .manage(StorageState(Mutex::new(None)))
         .on_page_load(release_abandoned_work)
         .manage(FilesState(Mutex::new(None)))
+        .manage(SaveStreamsState::default())
         .manage(AgentServerState::default())
         .manage(ProcessRunnerState::default())
         .manage(ModelsState::default())
@@ -1695,20 +1897,28 @@ pub fn run() {
         .manage(browser_view::BrowserViewState::default())
         .manage(window::WindowState::default())
         .manage(folders::FoldersState::default())
+        .manage(documents::DocumentsState::default())
         .manage(terminal::TerminalState::default())
         .manage(attention::AttentionState::default())
         .manage(PageZoomState::default())
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<SaveStreamsState>().0.abandon_window(window.label());
+            }
             window::on_window_event(window, event);
-            folders::on_window_event(window, event);
+            window::on_extra_windows(window, event);
             attention::on_window_event(window, event);
             browser_view::on_window_event(window, event);
         })
+        .on_webview_event(|webview, event| folders::on_webview_event(webview, event))
         .manage(pdf::PdfState::default())
+        .on_menu_event(|app, event| shortcuts::on_menu_event(app, event.id().as_ref()))
         .setup(|_app| {
             window::setup(_app)?;
             attention::setup(_app);
             browser_view::setup(_app);
+            documents::launched_with(_app.handle());
+            shortcuts::setup(_app)?;
             _app.manage(dev_inspector::InspectorState::default());
             #[cfg(feature = "sql-server")]
             _app.manage(SqlServerState::default());
@@ -1732,6 +1942,10 @@ pub fn run() {
             files_delete,
             files_pick,
             files_save,
+            files_save_stream_open,
+            files_save_stream_write,
+            files_save_stream_finish,
+            files_save_stream_abandon,
             files_open,
             files_reveal,
             folders::folders_pick,
@@ -1739,9 +1953,11 @@ pub fn run() {
             folders::folders_revoke,
             folders::folders_app_folder,
             folders::folders_accept_drops,
+            folders::folders_watch_drags,
             folders::folders_list,
             folders::folders_stat,
             folders::folders_exists,
+            folders::folders_serve_path,
             folders::folders_read_text,
             folders::folders_read_bytes,
             folders::folders_write_text,
@@ -1783,6 +1999,9 @@ pub fn run() {
             agent_server_stop,
             __chain_agent_server_respond,
             process_runner_run,
+            media_tools_available,
+            media_tools_notice,
+            media_tools_run,
             process_runner_kill,
             process_runner_write,
             process_runner_close_stdin,
@@ -1794,6 +2013,8 @@ pub fn run() {
             attention::attention_notify,
             page_zoom_set,
             page_zoom_get,
+            clipboard_read_text,
+            clipboard_read_image,
             keep_awake_start,
             keep_awake_stop,
             keep_awake_status,
@@ -1808,6 +2029,8 @@ pub fn run() {
             vision_recognize_text,
             #[cfg(feature = "vision")]
             vision_recognize_document,
+            #[cfg(feature = "vision")]
+            vision_segment_people,
             #[cfg(feature = "vision")]
             vision_languages,
             #[cfg(feature = "speech")]
@@ -1892,6 +2115,9 @@ pub fn run() {
             updates::updates_download,
             updates::updates_install,
             window::window_availability,
+            window::window_open,
+            window::window_close_other,
+            window::window_send,
             window::window_options,
             window::window_set_options,
             window::window_insets,
@@ -1902,6 +2128,7 @@ pub fn run() {
             window::window_show,
             window::window_is_shown,
             window::window_page_painted,
+            documents::documents_subscribe,
             pdf::pdf_availability,
             pdf::pdf_render,
             __chain_inspector_report
@@ -1911,6 +2138,10 @@ pub fn run() {
         .run(|app, event| {
             // Processes and terminal sessions run in their own process
             // groups, so nothing else stops them when the app quits.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &event {
+                documents::opened_urls(app, urls);
+            }
             if let tauri::RunEvent::Exit = event {
                 updates::on_exit(app);
                 for handle in app.state::<ProcessRunnerState>().processes.lock().expect("process-runner mutex poisoned").values() {

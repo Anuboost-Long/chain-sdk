@@ -34,7 +34,7 @@ same grants to check a `cwd`.
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
 // Grant: the user picks one or more folders. Remembered across restarts.
 const [project] = await desktop.folders.pick();
@@ -48,8 +48,8 @@ const stop = desktop.folders.onDrop((grants) => openProjects(grants));
 
 // Index a tree. .gitignore handling is yours; skipFolders is just names.
 const entries = await desktop.folders.list(project.path, {
-  recursive: true,
-  skipFolders: ["node_modules", ".git", "dist"]
+	recursive: true,
+	skipFolders: ['node_modules', '.git', 'dist']
 });
 
 // Read and write.
@@ -65,11 +65,15 @@ const { size } = await desktop.folders.stat(log);
 const fresh = await desktop.folders.readBytes(log, { offset: lastOffset });
 
 // The app's own folders: real paths for process arguments and cwd.
-const data = await desktop.folders.appFolder("data"); // persistent
-const temp = await desktop.folders.appFolder("temp"); // the OS may clear it
+const data = await desktop.folders.appFolder('data'); // persistent
+const temp = await desktop.folders.appFolder('temp'); // the OS may clear it
 const gitDir = `${data.path}/shadow-repos/${runId}/${name}`;
 await desktop.folders.createFolder(gitDir);
-await desktop.processRunner.run("git", [`--git-dir=${gitDir}`, `--work-tree=${project.path}`, "init"], onOutput);
+await desktop.processRunner.run(
+	'git',
+	[`--git-dir=${gitDir}`, `--work-tree=${project.path}`, 'init'],
+	onOutput
+);
 
 // Watch. Reject NOT_FOUND means "skip it", e.g. an agent that never ran.
 const watch = await desktop.folders.watch(dir, (changes) => schedule(changes), { recursive: true });
@@ -83,6 +87,20 @@ Errors: `NOT_GRANTED` (outside grants, or a write under a read-only one),
 
 Every scaffolded app gets this through `chain update`
 (`.chain/native/src/folders.rs`).
+
+## Playing a granted file
+
+`desktop.folders.url(path)` returns a URL for a `<video>`, `<audio>` or
+`<img>`. Native checks the grant (`Folders::readable_file`), then allows
+that one file in Tauri's asset-protocol scope, which answers range
+requests. `canPlay(path)` loads the file's metadata in a hidden element and
+says whether this webview decodes it.
+
+```ts
+const src = await desktop.folders.url(grant.path);
+const { playable, reason } = await desktop.folders.canPlay(grant.path);
+if (!playable) showProxyOffer(reason);
+```
 
 ## Files to check
 
@@ -100,7 +118,8 @@ Every scaffolded app gets this through `chain update`
   `folders::release_page` on page load.
 - `packages/cli/src/readOnlyFolders.ts` and `nativeProject.ts`'s
   `tauriEnv()` — validate and pass `chain.readOnlyFolders`.
-- `packages/sdk/src/folders.ts` — the SDK wrapper; one shared listener for
+- `packages/cli/templates/folders.rs`'s `folders_serve_path` and `Folders::readable_file` — the grant check plus the asset-scope allow behind `url()`.
+- `packages/sdk/src/folders.ts` — the SDK wrapper; `url()` and `canPlay()` live here; one shared listener for
   change and drop events; the raw `writeBytes` body.
 - `agent-docs/capabilities/folders/research/` — macOS findings (case,
   TCC, listing speed) and the Windows checklist.

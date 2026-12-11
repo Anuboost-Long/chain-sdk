@@ -2,6 +2,7 @@ import { listen } from '@tauri-apps/api/event';
 
 import type {
 	SqlServerApi,
+	SqlServerAuthenticationSupport,
 	SqlServerConnectionInfo,
 	SqlServerConnectionSettings,
 	SqlServerError,
@@ -50,6 +51,29 @@ async function call<T>(
 	}
 }
 
+const NOT_IN_THIS_BUILD = { available: false, why: "Isn't in this version of Chain yet" } as const;
+
+const authenticationSupport: SqlServerAuthenticationSupport = {
+	sql: { available: true },
+	integrated: NOT_IN_THIS_BUILD,
+	domainPassword: NOT_IN_THIS_BUILD,
+	accessToken: NOT_IN_THIS_BUILD
+};
+
+// Native still takes `user` and `password` at the top level: only SQL logins exist so far.
+function toNativeSettings(settings: SqlServerConnectionSettings): Record<string, unknown> {
+	const { authentication, ...rest } = settings;
+	if (authentication.mode !== 'sql') {
+		const rejection: SqlServerError = {
+			code: 'UNSUPPORTED',
+			reason: 'AUTH_MODE_UNAVAILABLE',
+			message: `Signing in with "${authentication.mode}" ${NOT_IN_THIS_BUILD.why.toLowerCase()}.`
+		};
+		throw rejection;
+	}
+	return { ...rest, user: authentication.user, password: authentication.password };
+}
+
 interface PendingExecution {
 	onEvent: SqlServerQueryHandler;
 	// Events are handled one at a time, in order; a row batch is acknowledged
@@ -92,14 +116,17 @@ function ensureListener(): Promise<void> {
 }
 
 export const sqlServer: SqlServerApi = {
+	authentication: {
+		support: async () => authenticationSupport
+	},
 	connections: {
-		test: (settings: SqlServerConnectionSettings): Promise<SqlServerTestResult> =>
-			call('connections.test', 'sql_server_test', { settings }),
-		open: (settings: SqlServerConnectionSettings) =>
+		test: async (settings: SqlServerConnectionSettings): Promise<SqlServerTestResult> =>
+			call('connections.test', 'sql_server_test', { settings: toNativeSettings(settings) }),
+		open: async (settings: SqlServerConnectionSettings) =>
 			call<{ connectionId: string; info: SqlServerConnectionInfo }>(
 				'connections.open',
 				'sql_server_open_connection',
-				{ settings }
+				{ settings: toNativeSettings(settings) }
 			),
 		close: (connectionId: string) =>
 			call<void>('connections.close', 'sql_server_close_connection', { connectionId })

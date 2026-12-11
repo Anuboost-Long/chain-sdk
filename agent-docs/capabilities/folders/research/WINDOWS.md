@@ -48,6 +48,11 @@ error or rescan, which becomes a `rescan` change.
 
 ## Checklist
 
+- [ ] `url()` on a multi-GB MP4 in a running app: seeking is quick (WebView2
+      asks for ranges). Also on a path with spaces, `[` or non-ASCII.
+- [ ] `canPlay()` on MP4 (H.264), MP4 (HEVC: needs the Windows HEVC
+      extension), MKV and WebM. Record what WebView2 plays.
+
 - [ ] Grant `C:\Users\me\src\app`, list it recursively with
       `skipFolders: ["node_modules"]`, time it against Node.
 - [ ] Read and write a file whose path is over 260 characters.

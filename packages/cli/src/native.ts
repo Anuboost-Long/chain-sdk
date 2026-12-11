@@ -8,7 +8,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import {
+	documentTypesOrExit,
+	iconResource,
+	infoPlist,
+	type DocumentType
+} from './documentTypes.js';
 import { panicStrategyOrExit } from './features.js';
+import { bundledBinaries, externalBin } from './mediaTools.js';
 import { nativeProjectDir } from './nativeProject.js';
 import { CHAIN_CORE_GIT_URL, CHAIN_CORE_REV } from './publishMeta.js';
 import { chainRoot, readTemplate } from './scaffold.js';
@@ -116,7 +123,11 @@ export function chainCoreDependency(cwd: string): string {
 // The `files` capability's folder — `dir.join("files")` in templates/lib.rs.
 const FILES_CAPABILITY_SCOPE = '$APPDATA/files/*';
 
-export function tauriConf(identity: AppIdentity): string {
+export function tauriConf(
+	identity: AppIdentity,
+	externalBin: string[] = [],
+	resources: Record<string, string> = {}
+): string {
 	const conf = {
 		$schema: 'https://schema.tauri.app/config/2',
 		productName: identity.name,
@@ -139,6 +150,8 @@ export function tauriConf(identity: AppIdentity): string {
 		bundle: {
 			active: true,
 			targets: 'all',
+			...(externalBin.length > 0 && { externalBin }),
+			...(Object.keys(resources).length > 0 && { resources }),
 			icon: [
 				'icons/32x32.png',
 				'icons/128x128.png',
@@ -164,12 +177,22 @@ const SOURCE_TEMPLATES = [
 	'folders.rs',
 	'terminal.rs',
 	'attention.rs',
+	'documents.rs',
+	'shortcuts.rs',
 	'dev_inspector.rs'
 ];
+
+/** Each document type's icon, copied into the app's Resources folder. */
+function documentResources(types: DocumentType[]): Record<string, string> {
+	return Object.fromEntries(
+		types.map((type) => [`documents/${iconResource(type)}`, iconResource(type)])
+	);
+}
 
 /** Every generated file's path in `.chain/native` and its content. */
 export function nativeFiles(cwd: string, identity: AppIdentity): Map<string, string | Buffer> {
 	const lib = `${identity.crate.replaceAll('-', '_')}_lib`;
+	const types = documentTypesOrExit(cwd);
 	const files = new Map<string, string | Buffer>([
 		[
 			'Cargo.toml',
@@ -179,13 +202,18 @@ export function nativeFiles(cwd: string, identity: AppIdentity): Map<string, str
 				.replace('{{chainCore}}', chainCoreDependency(cwd))
 				.replace('{{panic}}', panicStrategyOrExit(cwd))
 		],
-		['tauri.conf.json', tauriConf(identity)],
+		['tauri.conf.json', tauriConf(identity, externalBin(cwd), documentResources(types))],
 		['build.rs', readTemplate('build.rs')],
 		['src/main.rs', readTemplate('native/main.rs').replace('{{lib}}', lib)],
 		['capabilities/default.json', readTemplate('native/capabilities/default.json')],
 		['.gitignore', readTemplate('native/gitignore')]
 	]);
 	for (const name of SOURCE_TEMPLATES) files.set(`src/${name}`, readTemplate(name));
+	if (types.length > 0) {
+		files.set('Info.plist', infoPlist(identity.identifier, types));
+		for (const type of types)
+			files.set(`documents/${iconResource(type)}`, fs.readFileSync(type.icon));
+	}
 	// The app's own icons (asset/icons) when it has them, else Chain's.
 	const appIcons = path.join(cwd, 'asset/icons');
 	const iconDir = fs.existsSync(path.join(appIcons, 'icon.icns'))
@@ -217,6 +245,14 @@ export function generateNativeProject(cwd: string): string[] {
 		if (sameContent(file, content)) continue;
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(file, content);
+		written.push(relPath);
+	}
+	// Binaries are copied, not held in memory like the generated text files.
+	for (const [relPath, source] of bundledBinaries(cwd)) {
+		const file = path.join(dir, relPath);
+		if (fs.existsSync(file) && fs.statSync(file).size === fs.statSync(source).size) continue;
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.copyFileSync(source, file);
 		written.push(relPath);
 	}
 	return written;

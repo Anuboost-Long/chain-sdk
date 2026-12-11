@@ -45,35 +45,91 @@ Four ids that are never conflated:
 - **Execution** (`executionId`, minted by the **caller**) — one request on a
   session. Unique per session; reuse rejects `INVALID_ARGUMENT`.
 
+## Authentication
+
+`settings.authentication` is one of four modes, chosen per connection. SQL
+authentication is unchanged in behavior; only its fields moved from the top of
+the settings into `{ mode: 'sql', user, password }`.
+
+| mode             | proves identity with                                                                                                    | secret passed in |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| `sql`            | a SQL Server login                                                                                                      | `password`       |
+| `integrated`     | the identity the OS already holds: the signed-in user (SSPI) on Windows; an existing Kerberos ticket on macOS and Linux | none             |
+| `domainPassword` | a domain account (`user` may be `DOMAIN\name`)                                                                          | `password`       |
+| `accessToken`    | a Microsoft Entra access token the app obtained                                                                         | `token`          |
+
+`servicePrincipalName` (modes `integrated`, `domainPassword`) overrides the
+name Kerberos signs in to. Default: derived from the host and port, as
+`MSSQLSvc/<host>:<port>`. The app sets it when it connects by an alias or an IP
+address, which would otherwise derive the wrong name.
+
+### `authentication.support()`
+
+Resolves which modes can work on this machine and build:
+`{ sql, integrated, domainPassword, accessToken }`, each `{ available: true }`
+or `{ available: false, why }` with a plain sentence for the person. It can be
+called at any time, before any connection exists (for example when a connection
+dialog opens), and does no network I/O and no login attempt. It answers about
+the build and platform, not about the person: whether a ticket exists or a
+password is right is only known by trying, and arrives as an error `reason`. An
+app checks this, not the operating system (rule 4). Choosing an unavailable mode
+rejects `UNSUPPORTED` with reason `AUTH_MODE_UNAVAILABLE`.
+
+### One attempt, no retry
+
+A login is attempted **once** per `connections.test`, per `connections.open`
+and per `sessions.open`. Chain never retries a failed login, never retries it
+with a different mode or mechanism, and never reconnects on its own, so a wrong
+password costs one failed attempt against the domain account's lockout counter,
+not several. (`sessions.open` logs in again with the settings `open` validated,
+so each session is one attempt; if the password changed since, that one fails.)
+
+### Secrets
+
+The password and the token are held in memory for the life of the connection,
+like the SQL password, and are redacted in `Debug`. They never appear in a log,
+an error, an event or dev tooling. Chain never reads or copies the Kerberos
+ticket; the operating system's library uses it.
+
 ## Operations
 
 ### `connections.test(settings)`
-Opens and closes one connection. A server-side failure (bad login, unreachable
+
+Opens and closes one connection. On success `info.login` is who the server says
+the connection is (`SUSER_SNAME()`, e.g. `CORP\alice`), read in the same login,
+so integrated mode can show "Connected as ...". `connections.open` returns it too. A server-side failure (bad login, unreachable
 host, untrusted certificate, timeout) resolves `{ ok: false, error }`, never
 rejects. It rejects only for an invalid argument.
 
 ### `connections.open(settings)` / `close(connectionId)`
-`open` validates the settings against the server once and keeps them (password
+
+`open` validates the settings against the server once and keeps them (secrets
 included, in memory only) so later `sessions.open` calls can log in. `close`
-closes every session on it. Passwords are never logged, echoed in an error, or
-written to disk, and `ConnectionSettings` redacts the password in `Debug`.
+closes every session on it. Secrets are never logged, echoed in an error, or
+written to disk, and `ConnectionSettings` redacts them in `Debug`. An
+`accessToken` expires (about an hour); a `sessions.open` after that fails with
+`LOGIN_FAILED`. The app opens a new connection with a fresh token.
 
 ### `sessions.open(connectionId)` / `close(sessionId)`
+
 One session per call, concurrent across sessions. `open` returns the session's
 current `database`. `close` rolls back anything uncommitted, as the server does
 when a connection drops, and cancels a running request first.
 
 ### `sessions.changeDatabase(sessionId, database)`
+
 Runs a database change on the session (`USE`) and returns the resulting
 `database`. Rejects `UNAVAILABLE` while a request is running on the session.
 
 ### `queries.start(sessionId, executionId, sql, onEvent, options?)`
+
 Sends one batch. Chain does **not** split on `GO`. Requests on one session are
 serialized: starting a second while one runs rejects `UNAVAILABLE`. Resolves
-once the request is accepted for execution; failure to *run* the SQL is an
+once the request is accepted for execution; failure to _run_ the SQL is an
 `error` event, not a rejection.
 
 ### `queries.cancel(executionId)`
+
 Sends a TDS attention signal. The request stops **on the server** — verifiable
 from another session in `sys.dm_exec_requests`. Resolves once the request was
 signalled; the terminal event is `cancelled`.
@@ -98,6 +154,7 @@ Every event carries `executionId`, `sessionId` and a strictly increasing
 event. Nothing is delivered after it.
 
 ### Terminal events: exactly one per execution
+
 - `completed { truncated }` — the batch ran to its end, **even if statements
   failed**. A statement error arrives as a non-terminal `error` event (zero or
   more), because the server continues with the rest of the batch.
@@ -120,6 +177,7 @@ event. Nothing is delivered after it.
 - `affectedRows` is emitted per statement that returned no rows but reported a count.
 
 ### Backpressure and bounds
+
 Row batches are bounded (at most 1000 rows or about 1 MiB, whichever first).
 Chain keeps at most **4 batches in flight**; the SDK acknowledges a batch when
 the `onEvent` promise for it settles, and Chain stops reading from the socket
@@ -127,6 +185,7 @@ while the window is full, so an unbounded result cannot grow memory. A cancel
 still works while the window is full.
 
 ### Row cap
+
 `options.maxRows` is counted per result set. The first set to reach it ends
 with `resultSetEnded { truncated: true }`, the rest of the request is
 cancelled on the server, and the terminal event is `completed { truncated: true }`
@@ -170,12 +229,30 @@ failure → `UNAVAILABLE`/`TLS_FAILED`; connect timeout →
 with `server`; lost connection → `UNAVAILABLE`/`SESSION_LOST`. A build that
 left the capability out rejects `UNSUPPORTED`.
 
+Domain and token modes add reasons, each distinct from `LOGIN_FAILED` (which
+stays "the server answered and refused these credentials"):
+
+| reason                          | code                | meaning                                                                                       |
+| ------------------------------- | ------------------- | --------------------------------------------------------------------------------------------- |
+| `AUTH_MODE_UNAVAILABLE`         | `UNSUPPORTED`       | this platform or build cannot use the chosen mode                                             |
+| `NO_TICKET`                     | `PERMISSION_DENIED` | no Kerberos ticket, or it expired; sign in again (`kinit`, or lock and unlock on Windows)     |
+| `SPN_NOT_FOUND`                 | `UNAVAILABLE`       | the domain does not know the server's service name; set `servicePrincipalName` or register it |
+| `CLOCK_SKEW`                    | `UNAVAILABLE`       | this computer's clock is too far from the domain's                                            |
+| `DOMAIN_CONTROLLER_UNREACHABLE` | `UNAVAILABLE`       | no domain controller answered                                                                 |
+| `AUTH_MODE_REFUSED`             | `PERMISSION_DENIED` | the server will not accept this mode (for example NTLM is disabled)                           |
+
+Each has a message with no secret in it. A failure Chain cannot tell apart
+from the operating system's answer is `NATIVE_FAILURE` with no `reason`, never
+guessed into one of these.
+
 ## Sessions are never silently replaced
+
 No transparent reconnect. A lost session ends the running execution with the
 terminal `failed` (`SESSION_LOST`), and every later call on it rejects
 `UNAVAILABLE`/`SESSION_LOST`. Chain never replays a write.
 
 ## Page reload
+
 Sessions and connections belong to the webview that opened them and live in
 memory only. When that page unloads (a reload or navigation), an
 `on_page_load` hook in the app template closes all of its sessions, which rolls
@@ -185,6 +262,7 @@ page is left to receive it). After a reload the app reopens connections and
 sessions itself; ids from before the reload reject `NOT_FOUND`.
 
 ## TLS
+
 Encryption and certificate validation are on by default, against the OS
 certificate store (rustls with `rustls-native-certs`).
 `tls.trustUnverifiedCertificate: true` accepts an unverified certificate, per
@@ -193,20 +271,28 @@ precedent). `tls.encrypt: false` is for servers with no TLS at all. Failing on
 an untrusted certificate is the distinct `CERTIFICATE_UNTRUSTED` error.
 
 ## Panics
+
 A release build of an app that compiles in this capability uses
 `panic = "unwind"` (package.json `chain.panic` overrides), and each execution
 and each connect runs under a panic guard that turns a panic into `failed` or
 `NATIVE_FAILURE` for that one request. See the command docs.
 
 ## Non-goals
+
 - Splitting on `GO`, or any T-SQL parsing.
 - Credential storage (the `credentials` capability).
-- Windows/Entra/integrated authentication; only SQL authentication.
+- Smart-card or client-certificate login, Kerberos delegation, browsing a
+  domain for servers, obtaining an Entra token (the app does), and storing
+  the password or token (the `credentials` capability).
 - Other databases, always-encrypted, bulk copy, table-valued parameters,
   parameterized queries (`sql` is sent as a batch), cluster features.
 - Connection pooling: a session is one connection, owned by the app.
 - Native menus.
 
 ## Platform status
+
 macOS: experimental, verified live against SQL Server 2022 at the `chain-core`
-level. Windows: not started. Linux: not planned. See `research/` and `AGENTS.md`.
+level (SQL authentication only). Windows: not started; it is a first-class
+target for `integrated` and `domainPassword`. Linux: not planned. Domain and
+token authentication are **contract only** (nothing implemented or verified).
+See `research/` and `AGENTS.md`.

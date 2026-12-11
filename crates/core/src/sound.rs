@@ -39,10 +39,19 @@ pub struct Sound {
     /// Length in seconds, when the container says (browser-recorded WebM often doesn't).
     pub seconds: Option<f64>,
     decoded: u64,
+    /// Samples (at `sample_rate`, from the start of the file) that `next` hands out.
+    window: Option<(u64, u64)>,
     started: bool,
     /// Shares the reader's file position, so progress can fall back to bytes read.
     position: File,
     bytes: u64,
+}
+
+/// The part of a chunk of `len` samples starting at `chunk_start` that lies in `from..to`.
+fn window_slice(chunk_start: u64, len: usize, from: u64, to: u64) -> Option<std::ops::Range<usize>> {
+    let start = from.saturating_sub(chunk_start).min(len as u64) as usize;
+    let end = to.saturating_sub(chunk_start).min(len as u64) as usize;
+    (start < end).then_some(start..end)
 }
 
 fn unreadable(e: DecodeError) -> SpeechError {
@@ -115,14 +124,35 @@ impl Sound {
             sample_rate,
             seconds: seconds.filter(|s| *s > 0.0),
             decoded: 0,
+            window: None,
             started: false,
             position,
             bytes,
         })
     }
 
+    /// Limits `next` to this part of the file, in milliseconds from its start.
+    pub fn window(&mut self, from_ms: u64, to_ms: u64) {
+        let rate = u64::from(self.sample_rate);
+        self.window = Some((from_ms * rate / 1000, to_ms * rate / 1000));
+    }
+
     /// The next run of mono samples at `sample_rate`; `None` at the end.
     pub fn next(&mut self) -> Result<Option<Vec<f32>>, SpeechError> {
+        let Some((from, to)) = self.window else { return self.next_decoded() };
+        loop {
+            let Some(chunk) = self.next_decoded()? else { return Ok(None) };
+            let chunk_start = self.decoded - chunk.len() as u64;
+            if chunk_start >= to {
+                return Ok(None);
+            }
+            if let Some(kept) = window_slice(chunk_start, chunk.len(), from, to) {
+                return Ok(Some(chunk[kept].to_vec()));
+            }
+        }
+    }
+
+    fn next_decoded(&mut self) -> Result<Option<Vec<f32>>, SpeechError> {
         loop {
             let packet = match self.format.next_packet() {
                 Ok(packet) => packet,
@@ -172,6 +202,9 @@ impl Sound {
     /// How far through the sound decoding has got, 0–1: by length when the
     /// container gives one, else by bytes read.
     pub fn progress(&self) -> f64 {
+        if let Some((from, to)) = self.window.filter(|(from, to)| to > from) {
+            return (self.decoded.saturating_sub(from) as f64 / (to - from) as f64).min(1.0);
+        }
         let fraction = match self.seconds {
             Some(seconds) => self.decoded as f64 / (seconds * f64::from(self.sample_rate)),
             None if self.bytes > 0 => {
@@ -230,6 +263,34 @@ mod tests {
         }
         // Recorded in a browser: no duration, so progress comes from bytes read.
         assert_eq!(Sound::open(&fixture("recorded.webm")).unwrap().seconds, None);
+    }
+
+    #[test]
+    fn window_slice_keeps_only_the_overlap() {
+        assert_eq!(window_slice(0, 100, 20, 60), Some(20..60));
+        assert_eq!(window_slice(50, 100, 20, 120), Some(0..70));
+        assert_eq!(window_slice(0, 100, 150, 200), None);
+        assert_eq!(window_slice(200, 100, 20, 60), None);
+    }
+
+    #[test]
+    fn a_window_hands_out_only_its_part_of_the_file() {
+        let total = |window: Option<(u64, u64)>| {
+            let mut sound = Sound::open(&fixture("lecture.mp4")).unwrap();
+            if let Some((from, to)) = window {
+                sound.window(from, to);
+            }
+            let mut samples = 0;
+            while let Some(chunk) = sound.next().unwrap() {
+                samples += chunk.len();
+            }
+            (samples, sound.sample_rate, sound.progress())
+        };
+        let (whole, rate, _) = total(None);
+        let (part, _, progress) = total(Some((1000, 2000)));
+        assert_eq!(part, rate as usize, "one second at {rate} Hz");
+        assert!(whole > part);
+        assert_eq!(progress, 1.0);
     }
 
     #[test]

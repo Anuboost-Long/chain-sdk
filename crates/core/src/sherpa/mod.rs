@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::speech::{Segment, SpeechError, Transcript};
+use crate::speech::{EngineUsed, Segment, SpeechError, TimeRange, Transcript};
 
 /// Which sherpa-onnx model family a pack holds, and which of its files are
 /// which — relative names inside the model's directory, from the app's
@@ -72,6 +72,7 @@ impl AsrModelConfig {
 
 /// A resolved engine request: the recognizer's files and the VAD model, as paths.
 pub struct Engine {
+    pub model_id: String,
     pub asr: AsrModelConfig,
     pub vad_model: PathBuf,
 }
@@ -109,7 +110,7 @@ fn split_points(samples: &[f32], max: usize) -> Vec<usize> {
 fn transcript_of(segments: Vec<Segment>, locale: String) -> Transcript {
     let segments: Vec<Segment> = segments.into_iter().filter(|s| !s.text.is_empty()).collect();
     let text = segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ");
-    Transcript { text, segments, locale }
+    Transcript { text, segments, words: None, locale, engine: EngineUsed::System }
 }
 
 #[cfg(not(chain_no_sherpa))]
@@ -296,11 +297,15 @@ mod engine {
         audio: &Path,
         engine: &Engine,
         locale: Option<&str>,
+        range: Option<TimeRange>,
         cancelled: &dyn Fn() -> bool,
         mut on_progress: impl FnMut(f64),
     ) -> Result<Transcript, SpeechError> {
         let language = engine.asr.language().map(str::to_string).or_else(|| locale.map(language_code)).unwrap_or_default();
         let mut sound = Sound::open(audio)?;
+        if let Some(range) = range {
+            sound.window(range.from_ms, range.to_ms);
+        }
         let rate = sound.sample_rate;
         let recognizer = create_recognizer(&engine.asr, &language)?;
         let max_seconds = max_segment_seconds(&engine.asr);
@@ -369,6 +374,7 @@ pub fn transcribe(
     _audio: &Path,
     _engine: &Engine,
     _locale: Option<&str>,
+    _range: Option<TimeRange>,
     _cancelled: &dyn Fn() -> bool,
     _on_progress: impl FnMut(f64),
 ) -> Result<Transcript, SpeechError> {

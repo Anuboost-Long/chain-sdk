@@ -316,13 +316,25 @@ Only macOS is verified; see `research/`.
 | `INVALID_ARGUMENT` | `setOptions()` with an unknown key or style, malformed colour, or negative/non-finite position, or with a startup-only key (`showWhen`, `showTimeout`, `size`, `minSize`, `title`, `tabFocus`, `frameRate`) |
 | `NATIVE_FAILURE`   | anything else                                                                                                                                                                                               |
 
+## More windows
+
+`open({id, route, title?, width?, height?})` opens another window of the
+same app on a route of its own pages (`/agent`), or brings it forward when
+`id` is already open (label `app-<id>`). It gets the app's `chain.window`
+look and the whole SDK: terminal sessions, folder grants and models belong
+to the app, so a session one window started can be attached, written to and
+resized from another, and closing a window stops none of them. The first
+window closing ends the app and closes the others. `send(data, to?)` and
+`onMessage` pass JSON between windows (`to` is an id, "main" for the first
+window, or omitted for every other window); `onWindowClosed(id)` says an
+opened window closed. Not here: restoring size or position, window groups.
+
 ## Non-goals
 
 - Toolbars, title bar accessory views, tabs in the title bar, a
   document proxy icon.
 - Changing the size, minimum size or title at runtime; window
-  position; remembering size or position between launches;
-  multiple-window management.
+  position; remembering size or position between launches.
 - Vibrancy/translucent materials behind the page.
 - Drawing replacement window buttons for `hidden` — the app's job.
 - Remembering runtime changes across launches.

@@ -85,6 +85,8 @@ pub enum Access {
 pub enum GrantSource {
     Picked,
     Dropped,
+    /// Opened with the app from the OS: double-click, Open With, onto the Dock icon.
+    Opened,
     Declared,
     /// One of the app's own folders (`AppFolder`).
     App,
@@ -423,6 +425,17 @@ impl Folders {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
             Err(e) => Err(io_error(e, &real)),
         }
+    }
+
+    /// The canonical path of an existing file under a grant, checked like
+    /// `read_bytes`. The webview loads this path through the asset protocol.
+    pub fn readable_file(&self, path: &str) -> Result<PathBuf> {
+        let real = self.resolve(path, Access::ReadOnly, true)?;
+        let meta = fs::metadata(&real).map_err(|e| io_error(e, &real))?;
+        if !meta.is_file() {
+            return Err(FoldersError::InvalidArgument(format!("{} isn't a file", real.display())));
+        }
+        real_path(&real)
     }
 
     pub fn read_text(&self, path: &str, max_bytes: Option<u64>) -> Result<String> {
@@ -839,6 +852,17 @@ mod tests {
         let through_tmp = std::env::temp_dir().join(f.base.file_name().unwrap()).join("project/SRC/main.rs");
         assert_eq!(f.folders.read_text(&s(&through_tmp), None).unwrap(), "fn main() {}");
         assert_eq!(f.folders.stat(&s(&through_tmp)).unwrap().path, s(&f.project.join("src/Main.rs")));
+    }
+
+    #[test]
+    fn readable_file_checks_the_grant_and_that_a_file_exists() {
+        let f = fixture();
+        fs::write(f.project.join("clip.mp4"), "x").unwrap();
+        fs::write(f.base.join("outside/secret"), "secret").unwrap();
+        assert_eq!(f.folders.readable_file(&s(&f.project.join("clip.mp4"))).unwrap(), f.project.join("clip.mp4"));
+        assert!(matches!(f.folders.readable_file(&s(&f.project.join("gone.mp4"))), Err(FoldersError::NotFound(_))));
+        assert!(matches!(f.folders.readable_file(&s(&f.project.join("src"))), Err(FoldersError::InvalidArgument(_))));
+        assert!(matches!(f.folders.readable_file(&s(&f.base.join("outside/secret"))), Err(FoldersError::NotGranted(_))));
     }
 
     #[test]

@@ -70,6 +70,12 @@ Read order for a task in this capability:
   then removes the source. The walk is plain `std::fs` (`fs::copy` is
   `fcopyfile` with `COPYFILE_ALL` on macOS, so modes, ACLs and xattrs
   come along), so the same code serves Windows.
+- **Request 02 from chronos is `folders.url()` plus `canPlay()`, not a
+  new capability.** It reuses `resolve()`'s grant check and Tauri's asset
+  protocol (range requests included). Each `url()` call allows one
+  canonical file in the asset scope, and `canPlay()` runs in the SDK
+  against the webview, since only the webview knows what it decodes. No
+  transcoding (chronos makes proxies with ffmpeg, request 01).
 - **Bytes travel raw:** `readBytes` returns `tauri::ipc::Response`, and
   `writeBytes` sends one raw body (u32 LE path length, path, bytes).
 
@@ -79,7 +85,7 @@ Read order for a task in this capability:
 on Windows (rule 3), so it stays `draft`/`experimental`.
 
 - `crates/core/src/folders.rs`: 14 unit tests (`cargo test -p chain-core
-  folders`). They cover persistence and dedupe, outside/relative/`..`
+folders`). They cover persistence and dedupe, outside/relative/`..`
   rejection, symlinks into and out of grants, case and `/var`
   differences, declared read-only folders with a byte-range read, a
   missing declared folder being `NOT_FOUND`, atomic writes keeping `0600`,
@@ -167,7 +173,7 @@ on Windows (rule 3), so it stays `draft`/`experimental`.
 
 ## What's NOT done yet
 
-- [ ] Drag-and-drop granting (`onDrop`) end to end — needs a real drag.
+- [x] Drag-and-drop granting (`onDrop`) and drag feedback (`onDrag`) — a real Finder drag works in chronos (user confirmed, 5 Dec 2026). Gotcha (found by a real drag in chronos): Tauri 2 reports OS drags as `WebviewEvent::DragDrop` (Builder `.on_webview_event`), not `WindowEvent::DragDrop`; the first version listened on the window and never fired.
 - [ ] A real TCC denial surfacing as `PERMISSION_DENIED`.
 - [ ] Windows: everything in `research/WINDOWS.md`'s checklist; `toTrash`
       there (`IFileOperation`).

@@ -9,6 +9,7 @@ pub mod attention;
 pub mod audio_recorder;
 pub mod browser;
 pub mod browser_view;
+pub mod clipboard;
 pub mod credentials;
 pub mod dev_launch;
 pub mod dev_trace;
@@ -18,6 +19,7 @@ pub mod files;
 pub mod folders;
 pub mod http;
 pub mod keep_awake;
+pub mod media_tools;
 #[cfg(any(feature = "audio-recorder", feature = "speech"))]
 pub mod m4a;
 #[cfg(feature = "audio-recorder")]

@@ -175,6 +175,23 @@ export interface WindowAvailability {
 
 export type WindowUnsubscribe = () => void;
 
+export interface OpenWindowOptions {
+	/** Names the window: lowercase letters, digits and dashes. Opening an id that's already open brings that window forward. */
+	id: string;
+	/** A route of the app's own pages, starting with "/", e.g. "/agent". */
+	route: string;
+	title?: string;
+	/** Both width and height, in CSS pixels, or neither. */
+	width?: number;
+	height?: number;
+}
+
+/** From another window of the app: `from` is its id, "main" for the first window. */
+export interface WindowMessage {
+	from: string;
+	data: unknown;
+}
+
 export interface WindowApi {
 	availability(): Promise<WindowAvailability>;
 	/** The options in effect for this window. */
@@ -194,4 +211,20 @@ export interface WindowApi {
 	onShown(listener: () => void): WindowUnsubscribe;
 	/** Moves the window with the pointer, as dragging the title bar does. Call it from a primary-button pointerdown/mousedown. */
 	startDrag(): Promise<void>;
+	/**
+	 * Opens another window of the same app on one of its routes, or brings it
+	 * forward if `id` is already open. It shares the app's capabilities: a
+	 * terminal session, a folder grant or a model belongs to the app, not to
+	 * the window that made it. The first window closing ends the app and
+	 * closes the others.
+	 */
+	open(options: OpenWindowOptions): Promise<void>;
+	/** Closes the window `id`; nothing if it isn't open. Doesn't stop anything it was showing. */
+	closeWindow(id: string): Promise<void>;
+	/** Sends `data` (JSON) to the window `to` ("main" for the first), or to every other window without `to`. */
+	send(data: unknown, to?: string): Promise<void>;
+	/** Messages other windows send to this one. */
+	onMessage(listener: (message: WindowMessage) => void): WindowUnsubscribe;
+	/** An opened window closed, by the user or by closeWindow(); `id` is its id. */
+	onWindowClosed(listener: (id: string) => void): WindowUnsubscribe;
 }
