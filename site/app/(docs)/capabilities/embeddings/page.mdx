@@ -1,0 +1,209 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Embeddings',
+	description: 'desktop.embeddings: turn text into vectors on the device, for search by meaning.'
+};
+
+# Embeddings
+
+<div className="lead">
+	Turn text into vectors on the user's own computer, with a model they downloaded. Embed your
+	passages once, embed what the user types, and rank by similarity to search by meaning. The text is
+	never sent anywhere.
+</div>
+
+<PlatformSupport name="embeddings" />
+
+## Example
+
+Indexing a set of passages and searching them. The model and its tokenizer were installed earlier with
+[Models](/capabilities/models/); the settings in `config` come from the model's own card.
+
+```ts title="src/lib/search.ts"
+import { desktop, type EmbeddingModel } from '@chain/sdk';
+
+const e5: EmbeddingModel = {
+	modelId: 'multilingual-e5-small',
+	config: {
+		model: 'model.onnx',
+		tokenizer: 'tokenizer.json',
+		tokenizerModelId: 'multilingual-e5-small-tokenizer',
+		pooling: 'mean',
+		queryPrefix: 'query: ',
+		passagePrefix: 'passage: '
+	}
+};
+
+export async function indexPassages(passages: string[], signal: AbortSignal) {
+	const { vectors } = await desktop.embeddings.embed(passages, {
+		...e5,
+		as: 'passage',
+		batchSize: 32,
+		signal
+	});
+	await desktop.embeddings.unload();
+
+	return vectors;
+}
+
+export async function search(typed: string, passages: string[], vectors: Float32Array[]) {
+	const {
+		vectors: [query]
+	} = await desktop.embeddings.embed([typed], { ...e5, as: 'query' });
+
+	return passages
+		.map((passage, i) => ({ passage, score: dot(query, vectors[i]) }))
+		.sort((a, b) => b.score - a.score);
+}
+
+// Vectors are scaled to length 1 by default, so cosine similarity is a dot product.
+function dot(a: Float32Array, b: Float32Array) {
+	let sum = 0;
+	for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
+	return sum;
+}
+```
+
+To keep a vector, store its bytes: each one has its own buffer, so `new Uint8Array(vector.buffer)` is exactly that
+vector.
+
+### Installing a model
+
+A model is an ONNX file plus a Hugging Face `tokenizer.json`. When they're hosted as two separate files, install them
+as two models and point at the tokenizer with `tokenizerModelId`:
+
+```ts
+await desktop.models.install({
+	id: 'bge-small-en',
+	url: 'https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/onnx/model.onnx',
+	sha256: '828e14…'
+});
+await desktop.models.install({
+	id: 'bge-small-en-tokenizer',
+	url: 'https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main/tokenizer.json',
+	sha256: 'd241a6…'
+});
+
+const bge: EmbeddingModel = {
+	modelId: 'bge-small-en',
+	config: {
+		model: 'model.onnx',
+		tokenizer: 'tokenizer.json',
+		tokenizerModelId: 'bge-small-en-tokenizer',
+		pooling: 'cls'
+	}
+};
+```
+
+One archive holding both files works too, with no `tokenizerModelId`.
+
+### Fitting passages to the model
+
+A model reads only so many tokens of each text and cuts the rest. `countTokens()` tells you how long each text is to
+the model, so you can split a page into passages that fit before embedding them:
+
+```ts
+const { tokens, maxTokens } = await desktop.embeddings.countTokens(paragraphs, {
+	...e5,
+	as: 'passage'
+});
+const tooLong = paragraphs.filter((_, i) => tokens[i] > maxTokens);
+```
+
+## API
+
+<ContractSource name="embeddings" />
+
+### The model and its `config`
+
+`embed` and `countTokens` both take `modelId`, the id the model was installed under with
+[Models](/capabilities/models/), and `config`:
+
+| Field                           | Default               | Meaning                                                                                                                                                                    |
+| ------------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`                         | required              | The ONNX file's name inside the installed model.                                                                                                                           |
+| `tokenizer`                     | required              | The Hugging Face `tokenizer.json`'s name.                                                                                                                                  |
+| `tokenizerModelId`              | the model's own id    | The installed model that holds `tokenizer`, when it's a download of its own.                                                                                               |
+| `pooling`                       | `"mean"`              | `"mean"` averages the token vectors; `"cls"` takes the first token's. Ignored for a model that already outputs one vector per text.                                        |
+| `normalize`                     | `true`                | Scales each vector to length 1, so cosine similarity is a dot product.                                                                                                     |
+| `maxTokens`                     | the model's own limit | Longer texts are cut to this many tokens. The model's limit is read from its tokenizer files, or is 512. A value above what the model was trained on makes the model fail. |
+| `queryPrefix` / `passagePrefix` | none                  | Put in front of every query or passage. Some models need them, for example `"query: "` and `"passage: "`.                                                                  |
+
+The right pooling and prefixes for a model are on its model card. Chain doesn't guess them from the files.
+
+### `availability()`
+
+Resolves with `{ available, pooling }`: whether `embed` and `countTokens` can run on this computer, and which pooling
+strategies are supported. `pooling` is empty when `available` is `false`. Check it before offering search by meaning.
+
+### `embed(texts, options)`
+
+Embeds every text and resolves with:
+
+- `vectors`: one `Float32Array` per text, in the same order, each with its own buffer.
+- `dimension`: the length of every vector.
+- `texts`: one `{ tokens, truncated }` per text, in the same order. `tokens` counts the text with its prefix and the
+  model's special tokens, which is what counts against `maxTokens`. `truncated` is `true` when only the first
+  `maxTokens` tokens were embedded.
+- `maxTokens`: the limit texts were cut to.
+
+Options, besides `modelId` and `config`:
+
+- `as` is `"query"` or `"passage"` and picks which prefix the texts get.
+- `batchSize` is how many texts run through the model at a time, from 1 to 256. The default is 16. Each batch is
+  padded to its longest text, so texts of similar length batch best. Memory is used per batch, not per call.
+- `signal` is an `AbortSignal`. Aborting rejects the call with `CANCELLED` without waiting for the batch being run to
+  finish. Only that call stops. A signal that's already aborted rejects before anything runs.
+
+An empty string still gets a vector. An empty `texts` array resolves with no vectors and a `dimension` of `0`.
+
+### `countTokens(texts, options)`
+
+Resolves with `{ tokens, maxTokens }`: the token count of each text, in order, and the limit `embed()` cuts texts to.
+Counts are made with the model's own tokenizer, exactly as `embed`'s `texts[i].tokens`. Pass `as` to count the prefix
+that kind of text gets; leave it out to count no prefix. Only the tokenizer is loaded, not the model, so it's cheap
+to call before embedding.
+
+### `unload()`
+
+Frees the loaded model and tokenizer, after the batch in progress, and resolves once they're freed. It does nothing
+when no model is loaded. The next call loads the model again.
+
+## Behavior
+
+- **Everything runs on the computer.** Texts and vectors never leave it.
+- **Compiled in only when used.** `chain build` includes embeddings in a release only when a file under `src/` calls
+  `desktop.embeddings` or `package.json` lists it in `"chain.capabilities"`; see [chain build](/cli/build/).
+- **The first call loads the model.** It stays loaded until `unload()` or until another model is used. One model is
+  loaded at a time.
+- **Loaded models are big.** A model can add from a few hundred megabytes to about a gigabyte of memory while it's
+  loaded. Call `unload()` when you're done indexing.
+- **It doesn't block your UI,** and it runs on the processor only, the same way on every computer.
+- **Calls can overlap.** A query typed while a library is being indexed shares the model a batch at a time, so it
+  waits for at most the batch in progress.
+- **Results repeat exactly.** The same texts, model, config and `batchSize` give identical vectors on the same
+  computer. A text batched with longer texts can differ in the last bits of each number, never in meaning. To decide
+  what needs embedding again, compare the text, not the vector.
+- **Long texts are cut, not rejected.** The end of the text is dropped, and `truncated` tells you it happened.
+
+## Errors
+
+| Code               | When                                                                                                                                                         |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `NOT_FOUND`        | The model isn't installed, or its ONNX file or tokenizer isn't in it. `message` names what's missing. Install it with [Models](/capabilities/models/).       |
+| `INVALID_ARGUMENT` | The files aren't a sentence-embedding model, or the tokenizer isn't a Hugging Face `tokenizer.json`; `batchSize` is outside 1 to 256; or `maxTokens` is `0`. |
+| `TOO_LARGE`        | The computer ran out of memory running a batch. Retry with a smaller `batchSize`.                                                                            |
+| `CANCELLED`        | The call's `signal` was aborted.                                                                                                                             |
+| `UNSUPPORTED`      | Called outside a Chain app, or embeddings can't run on this computer. `availability()` tells you beforehand.                                                 |
+| `NATIVE_FAILURE`   | Anything else from running the model or the tokenizer. `message` has the detail.                                                                             |
+
+## Not included
+
+- **No storing or searching vectors.** Your app keeps them, for example with [Storage](/capabilities/storage/), and
+  ranks them itself.
+- **No downloading models.** That's [Models](/capabilities/models/), from your app's own catalog.
+- **No splitting text into passages.** You decide what a passage is; `countTokens` tells you what fits.
+- **No text generation, reranking, or image or audio embeddings.** Sentence embeddings only.
+- **No GPU.** Processor only.
+- **No guessing pooling or prefixes** from the model files. Your catalog says.

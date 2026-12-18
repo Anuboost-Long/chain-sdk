@@ -1,0 +1,86 @@
+export const metadata = {
+	title: 'App settings',
+	description: 'Every setting a Chain app declares under "chain" in package.json.'
+};
+
+# App settings
+
+<div className="lead">
+	A Chain app is configured in one place: the <code>"chain"</code> key of its{' '}
+	<code>package.json</code>. The CLI reads it on every <code>chain dev</code> and{' '}
+	<code>chain build</code>, so a change takes effect on the next run.
+</div>
+
+```json title="package.json"
+{
+	"name": "notes-app",
+	"version": "1.2.0",
+	"chain": {
+		"app": { "name": "Notes", "identifier": "com.example.notes" },
+		"window": { "titleBarStyle": "overlay", "size": { "width": 1100, "height": 720 } },
+		"permissions": { "microphone": "Notes records audio for voice memos." },
+		"capabilities": ["speech", "share"]
+	}
+}
+```
+
+Everything is optional. A setting with a wrong shape stops the run with a message naming it, before anything
+compiles.
+
+## Settings
+
+| Setting           | Value                                                   | What it does                                                                                                                |
+| ----------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `app`             | `{ "name", "identifier" }`                              | The app's display name and its unique identifier.                                                                           |
+| `window`          | An object of startup options                            | How the window looks when it first appears. See [Window](/capabilities/window/).                                            |
+| `permissions`     | `{ "<permission>": "<reason>" }`                        | The OS permissions the app asks for, each with the sentence shown in the prompt.                                            |
+| `readOnlyFolders` | A list of paths                                         | Folders or files the app may read without the user picking them. See [Folders](/capabilities/folders/).                     |
+| `documentTypes`   | A list of `{ "extension", "name", "icon", "package"? }` | File types the OS opens in the app. See [Documents](/capabilities/documents/).                                              |
+| `shortcuts`       | A list of `undo`, `redo`, `save`, `selectAll`           | Standard shortcuts delivered to your page. See [Shortcuts](/capabilities/shortcuts/).                                       |
+| `mediaTools`      | A list of `ffmpeg`, `ffprobe`                           | Tools bundled inside the app. See [Media tools](/capabilities/media-tools/).                                                |
+| `capabilities`    | A list of optional capability names                     | Exactly which optional capabilities a release build includes. See [chain build](/cli/build/#only-the-capabilities-you-use). |
+| `gpl`             | `true` or `false`                                       | Includes text-to-speech, which makes your releases GPL-3.0. See [Tts](/capabilities/tts/).                                  |
+| `updates`         | `{ "feed", "publicKey" }`                               | Lets the built app update itself. See [Updates](/capabilities/updates/).                                                    |
+| `cache`           | `true` or `false`                                       | `false` deletes the release build cache after every build. Defaults to `true`.                                              |
+| `panic`           | `"abort"` or `"unwind"`                                 | How a release build treats a crash in native code. Leave it unset unless you have a reason.                                 |
+
+## `app`
+
+```json
+"chain": { "app": { "name": "Notes", "identifier": "com.example.notes" } }
+```
+
+`name` is what users see. `identifier` is the app's unique id in reverse-domain form, and **it decides where your
+users' data is stored**: change it and the app starts with empty storage. The first `chain dev` or `chain build`
+writes both into `package.json` if they aren't there, so they can't drift later. The app's version is the
+`package.json` `version`.
+
+## `permissions`
+
+```json
+"chain": {
+  "permissions": {
+    "microphone": "Notes records audio for voice memos.",
+    "speechRecognition": "Notes turns your voice memos into text."
+  }
+}
+```
+
+Each value is the sentence the OS shows when it asks the user. The permissions are `microphone`,
+`speechRecognition`, `systemAudio` and `appleEvents`. Without the declaration the OS refuses, or gives silence,
+instead of asking.
+
+## `readOnlyFolders`
+
+```json
+"chain": { "readOnlyFolders": ["~/.config/some-tool", "/Library/Logs/some-tool"] }
+```
+
+Each entry is an absolute path or starts with `~/`, and can't contain `..`. The app can read these through
+[Folders](/capabilities/folders/) without the user choosing them, and can never write to them.
+
+## `panic`
+
+A release build normally stops the whole app when native code crashes (`"abort"`), which makes the app smaller. An
+app that includes [SQL Server](/capabilities/sql-server/) uses `"unwind"` instead, so a driver crash ends that one
+request and the app keeps its unsaved work. Set `panic` only to override that choice.

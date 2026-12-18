@@ -9,7 +9,7 @@ the `storage` capability (`capabilities/storage/` +
 `agent-docs/capabilities/storage/`) — read that as a worked example
 alongside this doc if anything here is ambiguous.
 
-A request file like this normally lives in the *consuming app's* own
+A request file like this normally lives in the _consuming app's_ own
 repo (e.g. `mneme/docs/chain-sdk-requests/`), not in `chain-sdk` — it's
 that app's way of relaying "here's a real need, here's what I already
 found researching it." Read it fully before doing anything else; it
@@ -38,7 +38,7 @@ platforms vs. platform-specific) that saves you re-deriving it.
    - `agent-docs/capabilities/<name>/CONTRACT.md` — semantic contract:
      what each method means, its error behavior, and its **explicit
      non-goals** (write down what this capability deliberately does
-     *not* do, so nobody accidentally scope-creeps it later).
+     _not_ do, so nobody accidentally scope-creeps it later).
    - `capabilities/<name>/contract.ts` — structural contract: the exact
      TypeScript types. Name things for what they mean to an app
      developer, never for what the native API happens to call them
@@ -67,13 +67,14 @@ platforms vs. platform-specific) that saves you re-deriving it.
      through Rust with plain data only, never native objects (section
      29 of that doc).
 
-6. **Wire the Tauri command layer in two places:**
-   - `packages/cli/templates/lib.rs` — this is what every `chain init`
-     and every existing app's `chain update` picks up. This is how the
-     capability reaches the requesting app without a manual patch.
-   - `apps/playground/src-tauri/src/lib.rs` — kept in sync by hand
-     (playground isn't `chain init`-managed); the framework's own proof
-     app should demonstrate every capability, not just the first one.
+6. **Wire the Tauri command layer** in `packages/cli/templates/lib.rs`
+   — this is what every `chain init` and every existing app's
+   `chain update` picks up. This is how the capability reaches the
+   requesting app without a manual patch. `apps/playground` gets it the
+   same way (`chain dev`/`build` regenerate its `.chain/native/` from the
+   templates), so there is no second copy to keep in sync. Call the
+   capability from the playground's `src/` too: the framework's own
+   proof app should demonstrate every capability, not just the first one.
 
 7. **Write the SDK wrapper**: `packages/sdk/src/<name>.ts`, implementing
    the contract — check `isTauri()` and reject with `ChainError`
@@ -84,7 +85,8 @@ platforms vs. platform-specific) that saves you re-deriving it.
 
 8. **Typecheck and build everything before touching the requesting app:**
    `tsc --noEmit` in `packages/sdk`, `cargo check`/`cargo test -p
-   chain-core`, `cargo check` in `apps/playground/src-tauri`.
+chain-core`, then `chain dev` in `apps/playground`, which regenerates
+   its `.chain/native/` from the templates and compiles it.
 
 9. **Propagate to the requesting app with `chain update`** (from inside
    that app's directory) — not a fresh `chain init`, which would erase

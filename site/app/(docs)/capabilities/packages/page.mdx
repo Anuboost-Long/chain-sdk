@@ -1,0 +1,150 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Packages',
+	description:
+		'desktop.packages: download, verify and unpack archives your app runs from, and get their paths.'
+};
+
+# Packages
+
+<div className="lead">
+	Download an archive your app runs from, such as an editor extension that ships a language server.
+	Chain checks its hash, unpacks it safely into the app's own data, and gives you the paths to start
+	what's inside with a program the user already has.
+</div>
+
+<PlatformSupport name="packages" />
+
+## Example
+
+Install a language server on first use, show download progress, then start it with the user's own `node`:
+
+```ts title="src/lib/languageServer.ts"
+import {
+	desktop,
+	type ChainError,
+	type PackageManifest,
+	type ProcessByteHandler
+} from '@chain/sdk';
+
+const tailwind: PackageManifest = {
+	id: 'tailwind',
+	url: 'https://example.com/extensions/tailwindcss-0.14.0.vsix',
+	sha256: '9f2c1b7a4e6d8053c1a2b3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718',
+	archive: 'zip' // a .vsix is a zip, but isn't recognized as one from its extension
+};
+const serverFile = 'extension/dist/tailwindServer.js';
+
+async function serverPath(onProgress: (fraction: number | null) => void) {
+	try {
+		return await desktop.packages.resolve(tailwind.id, serverFile);
+	} catch (e) {
+		if ((e as ChainError).code !== 'NOT_FOUND') throw e;
+	}
+
+	await desktop.packages.install(tailwind, (received, total) =>
+		onProgress(total ? received / total : null)
+	);
+	return desktop.packages.resolve(tailwind.id, serverFile);
+}
+
+export async function startLanguageServer(
+	onBytes: ProcessByteHandler,
+	onProgress: (fraction: number | null) => void
+) {
+	return desktop.processRunner.run('node', [await serverPath(onProgress), '--stdio'], onBytes, {
+		output: 'bytes',
+		keepStdinOpen: true
+	});
+}
+```
+
+A Cancel button next to the progress bar stops the download:
+
+```ts
+await desktop.packages.cancel('tailwind'); // the install() above rejects CANCELLED
+```
+
+## API
+
+<ContractSource name="packages" />
+
+### `install(manifest, onProgress?)`
+
+Downloads the file at `manifest.url`, checks it, unpacks it, and resolves with
+`{ id, path, sizeBytes, installedAt }`. `path` is the package's absolute folder and `sizeBytes` is its size on disk
+after unpacking. `installedAt` is an ISO 8601 time in UTC.
+
+- `id` is a name you choose: 1 to 64 characters of `a`–`z`, `0`–`9` and `-`. Each id gets one folder.
+- `url` must be `https://`.
+- `sha256` is the hash of the downloaded file, in hex. If the download doesn't match, it's deleted and `install`
+  rejects with `INTEGRITY_FAILED`.
+- `archive` is `"zip"`, `"tar.gz"`, `"tar.bz2"` or `"none"`. Leave it out and it's inferred from the URL's extension,
+  falling back to `"none"`. A `.vsix` is a zip but isn't inferred as one, so pass `archive: "zip"`.
+- `sizeBytes` is only used for progress, when the server doesn't send a size.
+- `onProgress(received, total)` is called about every 100 ms and once at the end. `total` is the size the server
+  reports, else `manifest.sizeBytes`, else `null`.
+
+### `resolve(id, file)`
+
+Resolves with the absolute path of `file` inside package `id`. `file` is a relative path with `/` separators and no
+`..`, exactly as it appears in the archive.
+
+It rejects with `NOT_FOUND` when the package or that file isn't installed, so it also answers "is this installed?".
+Pass the path straight into the arguments of [Process runner](/capabilities/process-runner/)'s `run()`.
+
+### `cancel(id)`
+
+Stops the running install of `id`: that `install()` rejects with `CANCELLED` and its partial files are removed. It
+does nothing when no install of `id` is running.
+
+### `list()`
+
+Resolves with every installed package as `{ id, path, sizeBytes, installedAt }`, sorted by id.
+
+### `remove(id)`
+
+Deletes the package. It's safe to call more than once. If an install of the same id is still running, it's cancelled
+first.
+
+## Behavior
+
+- **Unpacked exactly as the archive is laid out.** No top folder is stripped: `extension/server/x.jar` in the archive
+  is `extension/server/x.jar` under the package's `path`.
+- **Only plain files and folders.** An archive containing a symlink, a hardlink, a device entry, an absolute path or
+  a `..` path rejects the whole install with `INVALID_ARGUMENT`, and nothing is kept.
+- **Nothing is made executable.** Files get default permissions. Run a package through a program the user already
+  has, such as `java -jar` or `node`, never as a binary of its own.
+- **Reinstalling replaces in one step.** Installing an id that already exists keeps the old copy usable until the new
+  one is fully unpacked, so there's never a mix of old and new files.
+- **A failed or cancelled install leaves nothing behind.**
+- **A stalled download fails.** No data for 30 seconds rejects with `UNAVAILABLE`.
+- **One install per id at a time.** A second `install` of the same id while one is running rejects with
+  `UNAVAILABLE`. Different ids install in parallel.
+- **`remove` doesn't stop anything.** A process still running from the package keeps running. Stop it first.
+- **Packages live in the app's own data,** in a folder you don't choose. It isn't a
+  [Folders](/capabilities/folders/) grant, so it can't be read through `desktop.folders` or used as a process's
+  working directory. Pass paths as arguments instead.
+- **Your app owns the catalog.** Looking up versions, URLs and hashes is up to you.
+
+## Errors
+
+| Code               | When                                                                                                                                                                            |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INVALID_ARGUMENT` | The id isn't valid, the URL isn't `https`, the hash is malformed, the zip can't be read, the archive has an unsafe entry, or `file` isn't a plain relative path. Fix the input. |
+| `INTEGRITY_FAILED` | The download doesn't match `sha256`. Check the hash and URL in your manifest; don't retry unchanged.                                                                            |
+| `UNAVAILABLE`      | The network failed, the server answered with an error, the download stalled for 30 seconds, or this id is already installing. Retrying later is reasonable.                     |
+| `CANCELLED`        | `cancel(id)` or `remove(id)` was called while this install ran. Not a failure to report.                                                                                        |
+| `NOT_FOUND`        | From `resolve`: the package or the file isn't installed. Install it.                                                                                                            |
+| `NATIVE_FAILURE`   | A disk error, or anything else. `message` has the detail.                                                                                                                       |
+| `UNSUPPORTED`      | Called outside a Chain app.                                                                                                                                                     |
+
+## Not included
+
+- **No running.** This capability never starts anything. Your app does, with
+  [Process runner](/capabilities/process-runner/).
+- **No executable files or native binaries.** A package that needs its own executable is out of scope.
+- **No signature checks beyond `sha256`,** no registry or catalog, and no update checks.
+- **No resuming** an interrupted download. A retry starts over.
+- **No configurable** stall timeout or progress interval.

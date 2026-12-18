@@ -1,0 +1,175 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Media tools',
+	description:
+		'desktop.mediaTools: run the ffmpeg and ffprobe that ship inside your app, with nothing for the user to install.'
+};
+
+# Media tools
+
+<div className="lead">
+	Run `ffmpeg` and `ffprobe` that ship inside your app, so a user never installs them. You write
+	every argument and read the output. Chain checks the tool is there, runs exactly that copy, and
+	can stop it.
+</div>
+
+<PlatformSupport name="media-tools" />
+
+## Example
+
+First list the tools your app ships, in its own `package.json`:
+
+```json title="package.json"
+{
+	"chain": {
+		"mediaTools": ["ffmpeg", "ffprobe"]
+	}
+}
+```
+
+Only `ffmpeg` and `ffprobe` are accepted. Anything else fails the build with a message naming the entry. Declare none
+and none ship.
+
+Then run them. Here, exporting a video into a folder the user picked, choosing an encoder this build really has:
+
+```ts title="src/lib/exportVideo.ts"
+import { desktop, type FolderGrant, type MediaToolHandle } from '@chain/sdk';
+
+export async function exportVideo(
+	folder: FolderGrant,
+	inputName: string,
+	onLog: (line: string) => void
+): Promise<MediaToolHandle> {
+	const ffmpeg = await desktop.mediaTools.available('ffmpeg');
+	if (!ffmpeg.available) throw new Error(ffmpeg.why);
+
+	const videoEncoder = ffmpeg.encoders.includes('h264_videotoolbox')
+		? 'h264_videotoolbox'
+		: 'mpeg4';
+
+	return desktop.mediaTools.run(
+		'ffmpeg',
+		[
+			'-y',
+			'-i',
+			`${folder.path}/${inputName}`,
+			'-c:v',
+			videoEncoder,
+			'-c:a',
+			'aac',
+			`${folder.path}/export.mp4`
+		],
+		({ stream, data }) => {
+			if (stream === 'stderr') onLog(data);
+		}
+	);
+}
+```
+
+The handle tells you how it ended, and lets the user cancel:
+
+```ts
+const handle = await exportVideo(folder, 'clip.mov', appendToLog);
+cancelButton.onclick = () => handle.kill();
+
+const { code, killed } = await handle.exited;
+if (killed) await desktop.folders.delete(`${folder.path}/export.mp4`);
+else if (code !== 0) showMessage('The export failed. See the log for why.');
+```
+
+## API
+
+<ContractSource name="media-tools" />
+
+### `available(tool)`
+
+Resolves with whether the tool is in this build. It never rejects for a missing tool.
+
+- When it is: `{ available: true, version, license, encoders, hardwareEncoders }`.
+- When it isn't: `{ available: false, reason, why }`. `reason` is `NOT_DECLARED` when your `chain.mediaTools` doesn't
+  list the tool, or `NOT_BUNDLED` when it's declared but this build has no copy for this platform. `why` is a plain
+  sentence to show the user.
+- `encoders` lists every encoder name the shipped `ffmpeg` has. It's empty for `ffprobe`. Check it before an export
+  starts, and fall back to another encoder instead of failing in the middle.
+- `hardwareEncoders` is the subset of `encoders` that uses hardware. Whether this computer's hardware accepts one is
+  known only by trying: the tool's own error says so.
+
+The tool is run once to find this out, and the answer is cached.
+
+### `run(tool, args, onOutput, options?)`
+
+Starts the bundled tool with exactly `args`, and resolves with a handle once it has started.
+
+- Chain adds no arguments. Every option is yours.
+- Each entry in `args` is one argument, passed as is. It's never a shell string, so quotes and spaces need no
+  escaping.
+- File arguments are absolute paths inside a [Folders](/capabilities/folders/) grant, including
+  `appFolder("temp")`. Build your paths from grants.
+- `onOutput` receives `{ stream, data }` chunks from `stdout` and `stderr`. `data` is text by default. Pass
+  `output: "bytes"` to receive `Uint8Array` chunks instead, for frames piped out of `ffmpeg`.
+- `cwd` is the absolute path of an existing folder inside a grant. The default is the app's working directory.
+
+The handle has:
+
+- `id` is an opaque identifier for the running tool.
+- `kill()` stops the tool and everything it started. It rejects with `TIMEOUT` if any of it is still running after
+  5 seconds.
+- `exited` resolves with `{ code, killed }` however the tool ends, and never rejects. `code` is the real exit code, or
+  `null` if the tool was killed.
+
+### `notice()`
+
+Resolves with `{ license, licenseText, sourceUrl, configuration }` for your app's notices screen: the licence's name
+and full text, where the exact source of the shipped build is, and the configure line that reproduces it. See
+[the licence](#the-licence-and-what-it-asks-of-your-app) for what to do with it.
+
+## Behavior
+
+- **Only the bundled copy runs.** The tool is never looked up on `PATH`. A computer without `ffmpeg` works, and a
+  different `ffmpeg` on the computer is ignored.
+- **Only declared tools run.** A tool your app didn't declare is never run, even if a file with that name exists.
+- **The same in dev and in a release.** `chain build` puts each declared tool beside the app's executable, signed
+  with the app. `chain dev` uses the same files.
+- **A failing tool is not an error.** A tool that starts and then fails exits with a code. Read it from `exited`.
+- **A killed export leaves a partial file.** Removing it is your app's job.
+- **The tool isn't sandboxed.** Chain checks `cwd` against your grants, and doesn't check the paths inside `args`.
+- **No network.** The shipped `ffmpeg` has its network protocols disabled, so a playlist or URL inside a media file
+  can't make it fetch anything.
+
+### The licence, and what it asks of your app
+
+The build that ships is FFmpeg under the LGPL, version 2.1 or later. It runs as a separate program and isn't linked
+into your app. Your app must:
+
+- show the licence notice and the source link, which `notice()` returns, and
+- let a user replace the tool's files with their own build of the same source. The files sit beside the executable
+  and aren't otherwise protected.
+
+### Which encoders exist
+
+An LGPL build has **no software H.264 or HEVC encoder**. On macOS, exports use the hardware encoders
+`h264_videotoolbox` and `hevc_videotoolbox`. AAC, MPEG-4, ProRes, FLAC and PCM are available everywhere. Always check
+`encoders`, and never assume H.264 exists.
+
+## Errors
+
+| Code               | When                                                                                                                                                 |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UNSUPPORTED`      | `run` was given a tool that isn't available (`available()` says why), `notice` was called with no tool bundled, or the call ran outside a Chain app. |
+| `NOT_GRANTED`      | `cwd` is outside every grant. Use a folder from [Folders](/capabilities/folders/).                                                                   |
+| `INVALID_ARGUMENT` | `cwd` isn't an existing folder.                                                                                                                      |
+| `TIMEOUT`          | `kill()`: something the tool started was still running after 5 seconds.                                                                              |
+| `NATIVE_FAILURE`   | Anything else, including a tool that can't start.                                                                                                    |
+
+## Not included
+
+- **No wrappers.** No helpers for `ffmpeg` options, presets, progress parsing or a transcode queue. Your app builds
+  every argument and reads the output.
+- **No other tools.** For transcription, use `desktop.speech`.
+- **No `PATH` fallback,** ever.
+- **No downloading at run time.** The tools are in the app when it ships.
+- **No software H.264 or HEVC.**
+- **No updating the tools** apart from shipping a new version of your app.
+
+To run a program the user installed, see [Process runner](/capabilities/process-runner/).

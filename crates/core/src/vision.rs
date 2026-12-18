@@ -245,8 +245,15 @@ mod macos {
     use objc2_core_foundation::CFData;
     use objc2_foundation::{NSArray, NSDictionary, NSString};
     use objc2_image_io::CGImageSource;
+    use objc2_core_graphics::CGImage;
+    use objc2_core_video::{
+        kCVPixelFormatType_OneComponent8, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
+        CVPixelBufferGetHeight, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+        CVPixelBufferUnlockBaseAddress,
+    };
     use objc2_vision::{
-        VNImageOption, VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel,
+        VNGeneratePersonSegmentationRequest, VNGeneratePersonSegmentationRequestQualityLevel, VNImageOption,
+        VNImageRequestHandler, VNRecognizeTextRequest, VNRequest, VNRequestTextRecognitionLevel,
     };
 
     use super::*;
@@ -268,6 +275,17 @@ mod macos {
         Ok(languages.iter().map(|tag| tag.to_string()).collect())
     }
 
+    static PERFORMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Vision lazily loads its request classes inside performRequests; two
+    /// threads doing that at once crash the process (SIGSEGV in Apple's code).
+    fn perform(handler: &VNImageRequestHandler, requests: &NSArray<VNRequest>) -> Result<(), VisionError> {
+        let _one_at_a_time = PERFORMING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        handler
+            .performRequests_error(requests)
+            .map_err(|e| VisionError::Other(e.localizedDescription().to_string()))
+    }
+
     /// ImageIO decodes everything Vision can read; checking here first is
     /// what separates "not an image" from a recognizer failure.
     fn is_decodable(image: &[u8]) -> bool {
@@ -280,6 +298,60 @@ mod macos {
 
     pub fn languages() -> Result<Vec<String>, VisionError> {
         autoreleasepool(|_| supported(&text_request(true)))
+    }
+
+    fn image_size(image: &[u8]) -> Option<(usize, usize)> {
+        let data = CFData::from_bytes(image);
+        let source = unsafe { CGImageSource::with_data(&data, None) }?;
+        let decoded = unsafe { source.image_at_index(0, None) }?;
+        Some((CGImage::width(Some(&decoded)), CGImage::height(Some(&decoded))))
+    }
+
+    pub fn segment_people(image: &[u8], accurate: bool) -> Result<Vec<u8>, VisionError> {
+        let Some((width, height)) = image_size(image).filter(|_| !image.is_empty()) else {
+            return Err(VisionError::InvalidImage("the bytes aren't an image the OS can decode".to_string()));
+        };
+        autoreleasepool(|_| {
+            let request = unsafe { VNGeneratePersonSegmentationRequest::new() };
+            unsafe {
+                request.setQualityLevel(if accurate {
+                    VNGeneratePersonSegmentationRequestQualityLevel::Accurate
+                } else {
+                    VNGeneratePersonSegmentationRequestQualityLevel::Fast
+                });
+                request.setOutputPixelFormat(kCVPixelFormatType_OneComponent8);
+            }
+            let data = objc2_foundation::NSData::with_bytes(image);
+            let handler = VNImageRequestHandler::initWithData_options(
+                VNImageRequestHandler::alloc(),
+                &data,
+                &NSDictionary::<VNImageOption, objc2::runtime::AnyObject>::new(),
+            );
+            let requests: Retained<NSArray<VNRequest>> = NSArray::from_slice(&[&**request]);
+            perform(&handler, &requests)?;
+
+            let Some(observation) = unsafe { request.results() }.and_then(|r| r.firstObject()) else {
+                return encode_mask(&vec![0; width * height], width, height);
+            };
+            let buffer = unsafe { observation.pixelBuffer() };
+            let (mask_width, mask_height) = (CVPixelBufferGetWidth(&buffer), CVPixelBufferGetHeight(&buffer));
+            let stride = CVPixelBufferGetBytesPerRow(&buffer);
+            let locked = unsafe { CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly) };
+            if locked != 0 {
+                return Err(VisionError::Other("the mask couldn't be read".to_string()));
+            }
+            let base = CVPixelBufferGetBaseAddress(&buffer) as *const u8;
+            let mask = if base.is_null() {
+                Vec::new()
+            } else {
+                unsafe { std::slice::from_raw_parts(base, stride * mask_height) }.to_vec()
+            };
+            unsafe { CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly) };
+            if mask.is_empty() {
+                return Err(VisionError::Other("the mask couldn't be read".to_string()));
+            }
+            encode_mask(&resize_bilinear(&mask, mask_width, mask_height, stride, width, height), width, height)
+        })
     }
 
     pub fn recognize_text(image: &[u8], options: &RecognizeOptions) -> Result<RecognizedText, VisionError> {
@@ -305,9 +377,7 @@ mod macos {
             );
             let requests: Retained<NSArray<VNRequest>> =
                 NSArray::from_slice(&[&**request]);
-            handler
-                .performRequests_error(&requests)
-                .map_err(|e| VisionError::Other(e.localizedDescription().to_string()))?;
+            perform(&handler, &requests)?;
 
             let lines = request
                 .results()
@@ -335,6 +405,54 @@ mod macos {
             Ok(RecognizedText::from_lines(lines))
         })
     }
+}
+
+/// Stretches a one-byte-per-pixel mask to `width` x `height`, smoothly, so a
+/// low-resolution mask keeps soft edges rather than blocks.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn resize_bilinear(
+    mask: &[u8],
+    mask_width: usize,
+    mask_height: usize,
+    stride: usize,
+    width: usize,
+    height: usize,
+) -> Vec<u8> {
+    let mut out = vec![0u8; width * height];
+    if mask_width == 0 || mask_height == 0 {
+        return out;
+    }
+    let scale_x = mask_width as f32 / width as f32;
+    let scale_y = mask_height as f32 / height as f32;
+    for y in 0..height {
+        let source_y = ((y as f32 + 0.5) * scale_y - 0.5).clamp(0.0, (mask_height - 1) as f32);
+        let (y0, fy) = (source_y as usize, source_y.fract());
+        let y1 = (y0 + 1).min(mask_height - 1);
+        for x in 0..width {
+            let source_x = ((x as f32 + 0.5) * scale_x - 0.5).clamp(0.0, (mask_width - 1) as f32);
+            let (x0, fx) = (source_x as usize, source_x.fract());
+            let x1 = (x0 + 1).min(mask_width - 1);
+            let at = |px: usize, py: usize| f32::from(mask[py * stride + px]);
+            let top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
+            let bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
+            out[y * width + x] = (top + (bottom - top) * fy).round() as u8;
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn encode_mask(pixels: &[u8], width: usize, height: usize) -> Result<Vec<u8>, VisionError> {
+    let mut encoded = Vec::new();
+    let mut encoder = png::Encoder::new(&mut encoded, width as u32, height as u32);
+    encoder.set_color(png::ColorType::Grayscale);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(pixels))
+        .map_err(|e| VisionError::Other(e.to_string()))?;
+    Ok(encoded)
 }
 
 #[cfg(target_os = "macos")]
@@ -507,6 +625,14 @@ mod windows_ocr {
 #[cfg(windows)]
 pub use windows_ocr::{languages, recognize_text};
 
+#[cfg(target_os = "macos")]
+pub use macos::segment_people;
+
+#[cfg(not(target_os = "macos"))]
+pub fn segment_people(_image: &[u8], _accurate: bool) -> Result<Vec<u8>, VisionError> {
+    Err(VisionError::Unsupported("person masks aren't available on this platform yet".to_string()))
+}
+
 #[cfg(not(any(target_os = "macos", windows)))]
 pub fn languages() -> Result<Vec<String>, VisionError> {
     Err(VisionError::Unsupported("text recognition isn't available on this platform yet".to_string()))
@@ -530,6 +656,81 @@ mod tests {
             resolve_languages(&["tlh".to_string()], &supported),
             Err(VisionError::Unsupported(m)) if m.contains("tlh")
         ));
+    }
+
+    fn gray_png(width: usize, height: usize, value: u8) -> Vec<u8> {
+        encode_mask(&vec![value; width * height], width, height).unwrap()
+    }
+
+    fn decode_mask(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+        let decoder = png::Decoder::new(bytes);
+        let mut reader = decoder.read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        (info.width, info.height, pixels)
+    }
+
+    #[test]
+    fn resize_keeps_soft_edges_and_size() {
+        let mask = [0u8, 255, 0, 255];
+        let out = resize_bilinear(&mask, 2, 2, 2, 8, 6);
+        assert_eq!(out.len(), 48);
+        assert!(out.iter().any(|v| *v > 0 && *v < 255));
+        assert_eq!(resize_bilinear(&[], 0, 0, 0, 4, 4), vec![0; 16]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn empty_scene_gives_an_all_zero_mask_of_the_same_size() {
+        for accurate in [false, true] {
+            let mask = segment_people(&gray_png(320, 180, 128), accurate).unwrap();
+            let (width, height, pixels) = decode_mask(&mask);
+            assert_eq!((width, height), (320, 180));
+            assert!(pixels.iter().all(|v| *v == 0));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "set MASK_PROBE_IMAGE to a photo with a person; prints timing and coverage"]
+    fn probe_real_photo() {
+        let path = std::env::var("MASK_PROBE_IMAGE").unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        for accurate in [false, true] {
+            segment_people(&bytes, accurate).unwrap();
+            let start = std::time::Instant::now();
+            let runs = 10;
+            let mut mask = Vec::new();
+            for _ in 0..runs {
+                mask = segment_people(&bytes, accurate).unwrap();
+            }
+            let (w, h, pixels) = decode_mask(&mask);
+            let covered = pixels.iter().filter(|v| **v > 127).count() as f64 / pixels.len() as f64;
+            let soft = pixels.iter().filter(|v| **v > 0 && **v < 255).count();
+            println!("accurate={accurate} {w}x{h} {:?}/frame covered={covered:.3} soft_pixels={soft}", start.elapsed() / runs);
+            std::fs::write(format!("{path}.mask-{accurate}.png"), &mask).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn concurrent_calls_with_both_quality_levels_do_not_crash() {
+        let image = gray_png(320, 180, 128);
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let image = image.clone();
+                std::thread::spawn(move || segment_people(&image, i % 2 == 0).unwrap())
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn mask_rejects_bytes_that_are_not_an_image() {
+        assert!(matches!(segment_people(b"nope", false), Err(VisionError::InvalidImage(_))));
+        assert!(matches!(segment_people(&[], false), Err(VisionError::InvalidImage(_))));
     }
 
     #[test]

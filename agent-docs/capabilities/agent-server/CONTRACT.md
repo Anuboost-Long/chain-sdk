@@ -53,7 +53,7 @@ Why, given the "zero glue" appeal of the alternative:
 - **Rule 2** ("no platform-specific naming leaks... native method names
   never dictate the public SDK shape") applies equally to a third-party
   wire protocol: baking MCP's method names and session model into
-  `crates/core` would make this capability *only* useful for MCP, and
+  `crates/core` would make this capability _only_ useful for MCP, and
   would tie chain-sdk to tracking an external, still-evolving spec at
   the Rust layer instead of at the app layer where it can iterate freely.
 - **Rule 7** ("minimum framework first") — a raw HTTP envelope is the
@@ -98,7 +98,7 @@ already running rejects (see Errors) rather than starting a second
 listener or silently replacing the handler — call `stop()` first.
 
 **Starting the server is entirely the calling app's decision** — this
-capability never auto-starts on app launch. mneme deciding *when* to
+capability never auto-starts on app launch. mneme deciding _when_ to
 expose it (e.g. only behind a "Developer / Agent Tools" setting the user
 turns on) is app-level policy, not something this capability enforces.
 
@@ -112,6 +112,77 @@ Stops accepting new connections and releases the port. **Idempotent** —
 calling `stop()` when no server is running resolves successfully rather
 than rejecting, the same reasoning `files.delete()` already uses for a
 reference that's already gone.
+
+## Holding a request open (Chronos request 12)
+
+A handler normally returns one `AgentServerResponse`. It may instead return
+one of two shapes that keep the connection open after the handler's own
+promise has resolved. Both are app-named (`key`, `id`), so the app never
+waits on native for an id, and neither adds any MCP, plan or question
+awareness to native code.
+
+### `{ defer: { key, timeoutMs, onTimeout } }`
+
+Native holds the connection. It ends one of two ways:
+
+- `desktop.agentServer.complete(key, response)` sends `response` and
+  resolves `true`.
+- `timeoutMs` passes. **Native** sends `onTimeout` itself, from its own
+  thread, so a backgrounded, throttled or hung webview cannot delay it.
+  `onTimeout` is fixed when the request is deferred.
+
+`complete()` resolves `false` for a key that is unknown, already answered or
+already timed out. It is a plain IPC call and needs no timer in the page.
+A deferred request is not subject to the 30 s handler timeout, which covers
+only the handler's own promise.
+
+### `{ stream: { id, status?, headers?, keepAlive? } }`
+
+Native writes the status line and headers now (flushed), then keeps the
+connection open:
+
+- `write(id, chunk)` sends `chunk` as raw bytes of the body and flushes it
+  at once. The body is not chunk-framed and has no length, so it ends when
+  the connection closes. An app writing Server-Sent Events frames
+  `event:`/`data:` itself.
+- `end(id)` closes the stream after what is queued has been written.
+- `onStreamClosed(({ id, reason }) => …)` reports every close:
+  `client` (the caller hung up), `app` (`end()`), `stopped` (`stop()`),
+  `reload` (the page that registered the handler reloaded).
+- `write()` and `end()` resolve `false` for an unknown or closed stream.
+- A hang-up is noticed when a write fails. An app that may stay quiet sets
+  `keepAlive: { everyMs, chunk }` (at least 100 ms), and native writes
+  `chunk` on that interval, so the close is found within one interval.
+  The chunk is the app's own bytes (for SSE, a `: ping` comment line).
+- The response head carries `Connection: upgrade` and
+  `Upgrade: chain-stream`, which tiny_http adds when it hands over the raw
+  socket. It is the only way to write and flush small chunks: a normal
+  response buffers its chunked body up to 8 KiB. Verified with curl and
+  Node's `fetch`, both of which stream it normally.
+
+### Concurrency and limits
+
+- While a request is held, other requests are served. Plain requests still
+  run one at a time; only holding requests are concurrent.
+- At most **32** requests are held at once (deferred and streams together).
+  The 33rd is answered `503`. A `key`/`id` already in use is answered `500`
+  naming it.
+- `key` and `id` must not be empty. An invalid `keepAlive` answers `500`.
+- **Use a new `key` for every deferred request.** Native cannot see that a
+  caller hung up on a deferred request (nothing is written until the
+  answer), so a retry that reuses the key of its own still-held first
+  attempt is refused `500`. The app tracks its keys and completes them all.
+  A stream's id is freed once a hang-up is found through `keepAlive`.
+
+### Ending held requests
+
+- `stop()` answers every deferred request `503` ("the agent server
+  stopped") and closes every stream (`stopped`).
+- A reload of the page that called `start()` loses the app's keys. Native
+  answers every deferred request `503` ("the app reloaded and no longer
+  holds this request") and closes every stream (`reload`). The server keeps
+  listening.
+- The app quitting ends the process, and the connections with it.
 
 ## Errors
 
@@ -162,16 +233,18 @@ reference that's already gone.
 - **No CORS handling.** Callers are local processes speaking HTTP
   directly (MCP clients), not a browser `fetch()` — there's no origin
   model to negotiate.
-- **No concurrency guarantees beyond one in-flight request at a time.**
-  One accepted connection is forwarded to `handler` and blocks until it
-  replies (or times out) before the next connection is served — the same
-  serial model `run_eval`'s accept loop already uses. Fine for
-  interactive, human-paced agent tool calls; revisit only if a real
-  throughput need shows up (rule 7 — don't build for hypothetical
-  scale).
-- **No request body streaming or size limit.** The whole body is
+- **No concurrency beyond one in-flight handler call, plus held
+  requests.** One accepted connection is forwarded to `handler` and the
+  next waits for its reply (or timeout), the same serial model
+  `run_eval`'s accept loop uses. A request the handler _defers_ or turns
+  into a _stream_ leaves that slot at once, so held requests never block
+  others. Up to 32 may be held.
+- **No request body streaming or size limit.** The whole request body is
   buffered into a string before `handler` is invoked, the same "no
-  streaming" non-goal `http.get()` and `files` already carry.
+  streaming" non-goal `http.get()` and `files` already carry. (Responses
+  can now stream; see "Holding a request open".)
+- **No response framing for streams.** Native does not know SSE, chunked
+  framing or any event format; a stream is bytes the app writes.
 - **No request logging, auditing, or persistence.** This capability
   doesn't record what came through the server; an audit trail (if
   needed) is app-level, and ties naturally into Phase 28's permission

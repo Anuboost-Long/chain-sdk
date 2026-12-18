@@ -1,0 +1,16 @@
+{
+	"name": "documents",
+	"description": "Document types an app declares (extension, name, icon, package flag) that the OS opens in the app on double-click, with the opened path granted like a picked folder.",
+	"status": "draft",
+	"contract": {
+		"semantic": "../../agent-docs/capabilities/documents/CONTRACT.md",
+		"structural": "contract.ts"
+	},
+	"platforms": {
+		"macos": "experimental",
+		"windows": "not-started",
+		"linux": "not-started"
+	},
+	"consumers": ["chronos"],
+	"generalizable": true
+}

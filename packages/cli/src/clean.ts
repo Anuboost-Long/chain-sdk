@@ -3,11 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { checkChainApp, nativeProjectDir, sharedDevTargetDir } from "./nativeProject.js";
+import { buildCacheDir, nativeProjectDir, prepareChainApp, sharedDevTargetDir } from "./nativeProject.js";
 
-// Past this, `chain dev`/`chain build` print a one-line hint pointing at
-// `chain clean`. Cargo never deletes stale artifacts on its own (no stable
-// target-dir GC as of cargo 1.98), so caches only ever grow.
+// Past this, `chain dev` clears the shared development cache before starting
+// and `chain build` clears the app's release cache after a successful build.
+// Cargo never deletes stale artifacts on its own (no stable target-dir GC as
+// of cargo 1.98), so caches otherwise only grow.
 const LARGE_CACHE_BYTES = 8 * 1024 ** 3;
 
 function directorySize(dir: string): number {
@@ -42,6 +43,23 @@ export function largeCacheHint(dir: string, fix: string): string | undefined {
   return `Build cache at ${dir} is ${formatSize(size)}. Run \`${fix}\` to reclaim it; the next build recompiles.`;
 }
 
+/**
+ * Clears a cache only once it has reached the automatic-cleanup limit. Using
+ * Cargo rather than removing the directory lets Cargo wait for another build
+ * that may currently hold the target-dir lock.
+ */
+export function pruneLargeCache(
+  manifest: string,
+  dir: string,
+  env: NodeJS.ProcessEnv
+): string | undefined {
+  if (!fs.existsSync(dir)) return;
+  const size = directorySize(dir);
+  if (size < LARGE_CACHE_BYTES) return;
+  execFileSync(cargoBin(), ["clean", "--manifest-path", manifest], { stdio: "ignore", env });
+  return `Build cache reached ${formatSize(size)} and was cleared automatically. The next native build recompiles.`;
+}
+
 // rustup's install location (what `chain doctor` installs), so which cargo
 // runs doesn't depend on PATH order; PATH is only the fallback for
 // non-rustup installs such as Homebrew's.
@@ -59,7 +77,7 @@ function packageName(cwd: string): string {
 }
 
 /**
- * `chain clean` — this app's release builds (its own `.chain/native/target`)
+ * `chain clean` — this app's release build cache (its own `.cached`)
  * plus this app's own crate in the shared dev cache, keeping the compiled
  * dependencies other Chain apps reuse. `--all` deletes the whole shared dev
  * cache instead, for every app. Nothing here runs unless the developer
@@ -82,15 +100,15 @@ export function clean(args: string[]): void {
     return;
   }
 
-  checkChainApp(cwd);
+  prepareChainApp(cwd);
   const manifest = path.join(nativeProjectDir(cwd), "Cargo.toml");
-  const ownTarget = path.join(nativeProjectDir(cwd), "target");
+  const ownTarget = buildCacheDir(cwd);
   const before = fs.existsSync(ownTarget) ? directorySize(ownTarget) : 0;
-
-  // Without CARGO_TARGET_DIR, cargo cleans the native project's own target/.
-  const { CARGO_TARGET_DIR: _ignored, ...envWithoutTarget } = process.env;
-  execFileSync(cargoBin(), ["clean", "--manifest-path", manifest], { stdio: "ignore", env: envWithoutTarget });
-  console.log(`Removed this app's release builds (${formatSize(before)}) at ${ownTarget}.`);
+  execFileSync(cargoBin(), ["clean", "--manifest-path", manifest], {
+    stdio: "ignore",
+    env: { ...process.env, CARGO_TARGET_DIR: ownTarget }
+  });
+  console.log(`Removed this app's release build cache (${formatSize(before)}) at ${ownTarget}.`);
 
   if (fs.existsSync(shared)) {
     execFileSync(cargoBin(), ["clean", "--manifest-path", manifest, "-p", packageName(cwd)], {

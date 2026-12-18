@@ -1,0 +1,129 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Share',
+	description: 'desktop.share: open the system share menu for files your app owns.'
+};
+
+# Share
+
+<div className="lead">
+	Open the system share menu (AirDrop, Messages, Mail and the rest) for files your app owns,
+	pointing at the button that opened it. You learn which service the user picked, or that they
+	cancelled.
+</div>
+
+<PlatformSupport name="share" />
+
+## Example
+
+A share button for a stored file. Where there's no share menu, it falls back to the save panel.
+
+```tsx title="src/components/ShareButton.tsx"
+import { desktop } from '@chain/sdk';
+import type { MouseEvent } from 'react';
+
+export function ShareButton({ reference, name }: Readonly<{ reference: string; name: string }>) {
+	async function handleClick(event: MouseEvent<HTMLButtonElement>) {
+		const { x, y, width, height } = event.currentTarget.getBoundingClientRect();
+
+		const { available } = await desktop.share.availability();
+		if (!available) {
+			const bytes = await desktop.files.read(reference);
+			await desktop.files.save(bytes, { suggestedName: name });
+			return;
+		}
+
+		const result = await desktop.share.show([{ reference, name }], {
+			anchor: { x, y, width, height },
+			title: name
+		});
+		if (result.status === 'picked') console.log(`Shared with ${result.service ?? 'a service'}`);
+	}
+
+	return (
+		<button type="button" onClick={handleClick}>
+			Share
+		</button>
+	);
+}
+```
+
+Sharing a PDF you just made with [PDF](/capabilities/pdf/), then cleaning up:
+
+```ts
+const { reference } = await desktop.pdf.render(html);
+await desktop.share.show([{ reference, name: 'Cell biology summary' }], { anchor });
+await desktop.files.delete(reference); // safe as soon as show() has been called
+```
+
+## API
+
+<ContractSource name="share" />
+
+### `show(files, options?)`
+
+Opens the system share menu for one or more files and resolves when the menu closes.
+
+Each file is `{ reference, name? }`:
+
+- `reference` is a [Files](/capabilities/files/) reference.
+- `name` is the file name the recipient sees. When it has no extension, the reference's extension is added, so
+  `"Cell biology summary"` for a stored PDF arrives as `Cell biology summary.pdf`. Without a name, the reference
+  itself is used.
+
+Options:
+
+- `anchor` is the rectangle the menu points at, in CSS pixels from the page's top-left: the
+  `getBoundingClientRect()` of the button that opened it. Without one, the menu opens at the centre of the page.
+- `text` is sent along with the files to services that take text, such as a message body. Some services, AirDrop for
+  one, may send it as a separate item.
+- `title` is the subject for services that have one, such as Mail.
+
+It resolves with one of:
+
+- `{ status: "picked", service }` when the user chose a service. `service` is the name the menu showed, such as
+  `"AirDrop"` or `"Mail"`, or `null` where the platform doesn't say.
+- `{ status: "cancelled" }` when the user closed the menu without choosing. Cancelling resolves; it never rejects.
+
+### `availability()`
+
+Resolves with whether the share menu exists here and which options work. It never rejects.
+
+- `available` is whether `show()` works at all. When it's `false`, every other flag is `false` too, and you should
+  fall back to `desktop.files.save()`.
+- `anchor`, `text` and `title` say whether that option works.
+- `serviceName` says whether `show()` reports which service was picked.
+
+An option that doesn't work on a platform is accepted and has no effect. All flags are `true` on macOS, and all are
+`false` on Windows and Linux today.
+
+## Behavior
+
+- **You can delete your file as soon as `show()` has been called.** Chain makes its own copy of each file, under the
+  recipient's name, before the menu opens, and hands the services that copy.
+- **The copy outlives the menu for a day after a pick.** It's deleted straight away on cancel. After a service was
+  picked it's kept for a day, then deleted by the next `show()`. Some services only hold the file's location: **Copy**
+  puts it on the clipboard and pasting reads the file later. So a copied file pastes for a day, and not after.
+- **"Picked" means a service was chosen,** not that anything was sent. The user can still back out in that service's
+  own window.
+- **Names are cleaned up.** In `name`, `/`, `\`, `:` and control characters become `-`, and leading dots are
+  removed. Two files with the same name become "name" and "name 2".
+- **One menu at a time per app.** Calling `show()` while a menu is open rejects with `UNAVAILABLE`.
+
+## Errors
+
+| Code               | When                                                                                                             |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `INVALID_ARGUMENT` | No files were given, an object has an unknown field, or the anchor has non-finite numbers or a negative size.    |
+| `NOT_FOUND`        | A reference isn't an existing file. Check it wasn't deleted before `show()` was called.                          |
+| `UNAVAILABLE`      | A share menu is already open. Wait for the first `show()` to resolve.                                            |
+| `UNSUPPORTED`      | Called outside a Chain app, or on a platform without an implementation. Check `availability()` and save instead. |
+| `NATIVE_FAILURE`   | The files couldn't be copied, or the menu couldn't open.                                                         |
+
+## Not included
+
+- **No sharing straight to one named service** without the menu.
+- **No receiving** shared files from other apps.
+- **No sharing text or URLs without a file.**
+- **No delivery report.** You can't tell whether the service actually sent the files.

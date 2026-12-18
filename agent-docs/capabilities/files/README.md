@@ -34,10 +34,10 @@ unused since it was scaffolded.
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
 const bytes = new Uint8Array(await file.arrayBuffer());
-const reference = await desktop.files.write(bytes, { extension: "png" });
+const reference = await desktop.files.write(bytes, { extension: 'png' });
 // store `reference` yourself, e.g. attachment.file_path = reference
 
 const src = await desktop.files.url(reference);
@@ -53,10 +53,10 @@ Let the user choose files with the OS picker, attached to the app window
 panel. You get names and bytes, never paths; `[]` means cancelled:
 
 ```ts
-const picked = await desktop.files.pick({ multiple: true, extensions: ["png", "pdf"] });
+const picked = await desktop.files.pick({ multiple: true, extensions: ['png', 'pdf'] });
 for (const { name, size, bytes } of picked) {
-  const reference = await desktop.files.write(bytes, { extension: name.split(".").pop() });
-  // ...
+	const reference = await desktop.files.write(bytes, { extension: name.split('.').pop() });
+	// ...
 }
 ```
 
@@ -66,8 +66,8 @@ the chosen name back, or `null` if cancelled:
 
 ```ts
 const saved = await desktop.files.save(bytes, {
-  suggestedName: "mneme-backup-2026-09-28.json",
-  extensions: ["json"] // appended if the user's name has none of these
+	suggestedName: 'mneme-backup-2026-09-28.json',
+	extensions: ['json'] // appended if the user's name has none of these
 });
 if (saved) showToast(`Backup saved as ${saved.name}.`);
 ```
@@ -75,8 +75,8 @@ if (saved) showToast(`Backup saved as ${saved.name}.`);
 Open an attachment the way Finder would, or show it in Finder:
 
 ```ts
-const reference = await desktop.files.write(bytes, { extension: "pptx" });
-await desktop.files.open(reference);   // Keynote/PowerPoint; UNAVAILABLE if no app, UNSUPPORTED for .app/.exe/scripts
+const reference = await desktop.files.write(bytes, { extension: 'pptx' });
+await desktop.files.open(reference); // Keynote/PowerPoint; UNAVAILABLE if no app, UNSUPPORTED for .app/.exe/scripts
 await desktop.files.reveal(reference); // Finder / File Explorer, file selected
 ```
 
@@ -124,6 +124,3 @@ wiring needed per app.
   lazy-open via `FilesState`) that every scaffolded app gets. This is
   the file `chain update` propagates — see
   `agent-docs/framework/command/README.md`.
-- `apps/playground/src-tauri/src/lib.rs` — same wiring, kept in sync by
-  hand (playground isn't `chain init`-managed) so the framework's own
-  proof app demonstrates every capability, not just `platform`/`storage`.

@@ -41,7 +41,7 @@ Read order for a task in this capability:
   fallback. This capability generalizes that exact shape for release
   builds (`dev_inspector.rs` itself stays gated behind the
   `chain-dev-inspector` feature and is never compiled into
-  `chain build` output — this is a *new*, separate module, not a
+  `chain build` output — this is a _new_, separate module, not a
   reuse/un-gating of that dev-only file).
 - **Public API takes the handler as a parameter to `start()`**, not a
   separate `onRequest()` registration step — reads as a single plain
@@ -58,10 +58,15 @@ Read order for a task in this capability:
 - **Port: ephemeral by default (`0`), explicit `options.port` allowed.**
   Matches `run_eval`'s own default; the explicit-port option exists for
   mneme's later "show the port in Settings" idea without forcing it now.
-- **Serial request handling — one in-flight request at a time**, same as
-  `run_eval`'s single-connection-at-a-time accept loop. Documented as a
-  non-goal (not a missing feature) in `CONTRACT.md`; revisit only if a
-  real concurrency need shows up.
+- **Serial handler calls, but held requests are concurrent** (Chronos
+  request 12, 2026-12-11). A handler may return `{ defer }` or
+  `{ stream }`; native keeps that connection on its own thread, so the
+  single in-flight slot is free again and the wait does not depend on
+  webview timers (which WebKit throttles in the background). Native
+  never learns what a key or stream means. Up to 32 held at once.
+  Streams use `tiny_http`'s `upgrade`, because a normal response buffers
+  its chunked body up to 8 KiB and would hold small events back.
+  Reasons in `CONTRACT.md` ("Holding a request open").
 - **No auth beyond the `127.0.0.1` bind.** Phase 28 ("Agent Permission
   System") is the explicitly separate, later capability that adds
   approval/trust — this one only answers "can a local process reach the
@@ -79,13 +84,13 @@ Read order for a task in this capability:
   Tauri glue. Only "forward to the webview and wait, with a 30s timeout"
   lives in `packages/cli/templates/lib.rs`'s `agent_server_start`, since
   that part genuinely needs an `AppHandle`.
-- **SDK wrapper registers the webview listener *before* invoking the
+- **SDK wrapper registers the webview listener _before_ invoking the
   native `agent_server_start` command**, and only promotes it to the
-  module-level `activeUnlisten` *after* that invoke succeeds — see
+  module-level `activeUnlisten` _after_ that invoke succeeds — see
   `packages/sdk/src/agent-server.ts`'s comments. Getting this ordering
   wrong either race-loses the very first request (listener attached
   after native already started accepting) or, worse, silently orphans a
-  genuinely running server's listener when a *second*, rejected
+  genuinely running server's listener when a _second_, rejected
   `start()` call tears down the first one's handler as a side effect.
   Don't "simplify" this ordering without re-reading those comments.
 
@@ -98,7 +103,7 @@ see `research/WINDOWS.md` (rule 3: no single-platform contracts, so
 - `crates/core/src/agent_server.rs` — `start()`/`ServerHandle`/
   `DispatchOutcome`/`AgentServerError`, registered in
   `crates/core/src/lib.rs`. 5 passing unit tests (`cargo test -p
-  chain-core`): a real loopback HTTP round trip through the dispatcher,
+chain-core`): a real loopback HTTP round trip through the dispatcher,
   handler-failure → 500, handler-timeout → 504, port-already-in-use →
   `Unavailable`, out-of-range port → `InvalidPort`. No Tauri dependency —
   fully testable without the app layer.
@@ -117,10 +122,10 @@ see `research/WINDOWS.md` (rule 3: no single-platform contracts, so
   avoid colliding with mneme's own already-running dev server —
   reverted after, `git diff --stat apps/playground/` is clean): a
   temporary probe (`desktop.agentServer.start(handler, { port: 47811
-  })` in `App.tsx`, reverted after) started a real server, and a genuine
+})` in `App.tsx`, reverted after) started a real server, and a genuine
   external `curl` process — outside the webview entirely — sent three
   separate real HTTP requests (`POST /mcp`, `GET /ping`, `POST
-  /tools/call`, each with a distinct body) and got back the live JS
+/tools/call`, each with a distinct body) and got back the live JS
   handler's actual response each time, method/path/body round-tripping
   correctly. React's dev-mode double-effect-invoke called `start()`
   twice for free, and the second call correctly rejected
@@ -141,6 +146,17 @@ see `research/WINDOWS.md` (rule 3: no single-platform contracts, so
 
 ## What's NOT done yet (next steps for an agent to pick up)
 
+- [ ] Chronos request 12: not yet exercised through a running app window.
+      Verified so far: 14 `cargo test -p chain-core agent_server` tests
+      (deferred complete/timeout/stale key, another request served while
+      held, stop and reload answers, the 32 cap and a repeated key,
+      stream chunks delivered at once, `end`, hang-up found through
+      `keepAlive`), the template compiled through `cargo check` in
+      `apps/playground/.chain/native`, `tsc --noEmit` in `packages/sdk`,
+      and a live stream read by `curl -N` and Node `fetch` (events arrive
+      as written, ends cleanly). Still to do: Chronos's own acceptance
+      checks after `chain update`, including a long wait with the window
+      in the background.
 - [ ] Verify on Windows — do NOT mark `component.json`/the contract
       stable on one platform only (rule 3). See `research/WINDOWS.md`
       for the specific risk to check first (Windows Defender Firewall
@@ -161,7 +177,7 @@ see `research/WINDOWS.md` (rule 3: no single-platform contracts, so
       gitignored in mneme by design, so no git diff there is expected.
       Verified: `cargo check` passes in `mneme/.chain/native` (pulls in
       `tiny_http`/`chain-core` through the path dependency), `tsc
-      --noEmit` passes in mneme's root (picks up `desktop.agentServer`
+  --noEmit` passes in mneme's root (picks up `desktop.agentServer`
       through the live `@chain/sdk` symlink, no `npm install` needed), a
       second `chain update` reports "Already up to date."
 - [ ] mneme actually building its MCP Streamable HTTP transport + tool

@@ -1,0 +1,77 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Clipboard',
+	description: 'desktop.clipboard: read the text or image on the system clipboard.'
+};
+
+# Clipboard
+
+<div className="lead">
+	Read what the user last copied, as plain text or as a PNG image, the moment you ask for it.
+	There's no browser "Paste" prompt in between.
+</div>
+
+<PlatformSupport name="clipboard" />
+
+## Example
+
+A paste handler for an editor: a copied screenshot is stored as an attachment, and anything else is inserted as text.
+
+```ts title="src/lib/paste.ts"
+import { desktop } from '@chain/sdk';
+
+export async function paste(editor: Editor) {
+	const image = await desktop.clipboard.readImage();
+	if (image) {
+		const reference = await desktop.files.write(image, { extension: 'png' });
+		editor.insertImage(await desktop.files.url(reference));
+		return;
+	}
+
+	const text = await desktop.clipboard.readText();
+	if (text) editor.insertText(text);
+}
+```
+
+## API
+
+<ContractSource name="clipboard" />
+
+### `readText()`
+
+Resolves with the clipboard's plain text, or `null` when it holds none.
+
+- You never get an empty string: an empty text item reads as `null`.
+- When the clipboard holds a styled copy, you get the plain version of it. Rich text and HTML aren't read.
+
+### `readImage()`
+
+Resolves with the clipboard's image as PNG bytes in a `Uint8Array`, or `null` when it holds none.
+
+- The bytes are always PNG, whatever format the source app copied. Other formats are converted.
+- The image is as copied, at its full pixel size.
+- A copied file is not an image. When the clipboard holds file references, `readImage()` resolves with `null`, even
+  though the OS attaches the file's icon as a picture.
+
+## Behavior
+
+- **Read at the call.** Both methods read the clipboard as it is when you call them. Nothing is cached.
+- **Read only.** Neither method changes the clipboard.
+- **No page permission prompt.** The read doesn't show the webview's own paste confirmation.
+- **Keeping an image is up to you.** `readImage()` hands you bytes. To keep them, store them with
+  [Files](/capabilities/files/) or write them under a granted folder with [Folders](/capabilities/folders/).
+
+## Errors
+
+| Code             | When                                                                                            |
+| ---------------- | ----------------------------------------------------------------------------------------------- |
+| `UNSUPPORTED`    | Called outside a Chain app, or on a platform without clipboard support yet (Windows today).     |
+| `NATIVE_FAILURE` | The OS refused the read, or the image couldn't be converted to PNG. Ask the user to copy again. |
+
+## Not included
+
+- **No writing** to the clipboard.
+- **No change events.** You can't be told when the clipboard changes.
+- **No rich text, HTML or file lists.**
+- **No saved file or path for an image.** Turning the bytes into something another program can open is your app's job.

@@ -1,0 +1,408 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Window',
+	description:
+		"desktop.window: your app window's title bar, buttons, colours, first appearance and extra windows."
+};
+
+# Window
+
+<div className="lead">
+	Decide what your app's window looks like: the title bar, the window buttons, its colours, its size
+	and when it first appears. Mark parts of your page as places to drag the window from, find out
+	where the system chrome sits over your page, and open more windows of your app.
+</div>
+
+<PlatformSupport name="window" />
+
+## Example
+
+An app that draws its own top bar under the window buttons. The window's look is set in `package.json`, so it's
+right from the first frame:
+
+```json title="package.json"
+{
+	"chain": {
+		"window": {
+			"titleBarStyle": "overlay",
+			"titleBarSize": "large",
+			"appearance": "dark",
+			"backgroundColor": "#101418",
+			"showWhen": "firstPaint",
+			"size": { "width": 1280, "height": 800 },
+			"minSize": { "width": 900, "height": 600 },
+			"title": "Notes"
+		}
+	}
+}
+```
+
+The bar drags the window, keeps its buttons clickable, and leaves room for the window buttons using the CSS
+variables Chain maintains:
+
+```tsx title="src/components/TopBar.tsx"
+import { desktop } from '@chain/sdk';
+
+export function TopBar({
+	theme,
+	onToggleTheme
+}: Readonly<{ theme: 'light' | 'dark'; onToggleTheme: () => void }>) {
+	async function toggleTheme() {
+		const next = theme === 'dark' ? 'light' : 'dark';
+		await desktop.window.setOptions({
+			appearance: next,
+			backgroundColor: next === 'dark' ? '#101418' : '#f7f5f0'
+		});
+		onToggleTheme();
+	}
+
+	return (
+		<nav
+			data-chain-drag-region
+			style={{
+				height: 'var(--chain-title-bar-height, 52px)',
+				paddingLeft: 'calc(var(--chain-title-bar-inset-left, 0px) + 12px)'
+			}}
+		>
+			<button onClick={toggleTheme}>Switch theme</button>
+		</nav>
+	);
+}
+```
+
+## API
+
+<ContractSource name="window" />
+
+### Startup options in `package.json`
+
+Everything under `"chain": { "window": { ... } }` in `package.json` is applied before the window's first frame, so
+there's no flash of the standard title bar or of a white background. Every key is optional. With none, the window is
+exactly what the OS draws by default.
+
+```json title="package.json"
+{
+	"chain": {
+		"window": {
+			"titleBarStyle": "overlay",
+			"titleBarSize": "medium",
+			"titleVisible": false,
+			"windowButtons": {
+				"close": true,
+				"minimize": true,
+				"zoom": false,
+				"position": { "left": 16, "centerY": 20 }
+			},
+			"appearance": "dark",
+			"backgroundColor": "#101418",
+
+			"showWhen": "firstPaint",
+			"showTimeout": 3000,
+			"size": { "width": 1280, "height": 800 },
+			"minSize": { "width": 900, "height": 600 },
+			"title": "Notes",
+			"tabFocus": "all",
+			"frameRate": "display"
+		}
+	}
+}
+```
+
+The first six keys are the window's chrome, and can also be changed while the app runs with
+`setOptions()`. The rest only apply at startup.
+
+An invalid value (an unknown key or style, a malformed colour, a negative position or timeout, a size that isn't
+positive) stops the app at startup with a message naming the key. `chain dev` shows it on the first run. The
+options are compiled into the app, so a change takes effect the next time the app is built.
+
+### Chrome options
+
+| Key               | Values                                                 | Default                                                      |
+| ----------------- | ------------------------------------------------------ | ------------------------------------------------------------ |
+| `titleBarStyle`   | `"standard"`, `"transparent"`, `"overlay"`, `"hidden"` | `"standard"`                                                 |
+| `titleBarSize`    | `"standard"`, `"medium"`, `"large"`                    | `"standard"`                                                 |
+| `titleVisible`    | `true`, `false`                                        | Shown for `standard` and `transparent`, hidden for `overlay` |
+| `windowButtons`   | `close`, `minimize`, `zoom`, `position`                | All three shown, placed by the OS                            |
+| `appearance`      | `"system"`, `"light"`, `"dark"`                        | `"system"`                                                   |
+| `backgroundColor` | `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`              | The OS default                                               |
+
+**`titleBarStyle`** decides what's drawn at the top of the window:
+
+| Style         | Title bar                                              | Window buttons | Your page starts    |
+| ------------- | ------------------------------------------------------ | -------------- | ------------------- |
+| `standard`    | The system's, in system colours                        | In the bar     | Below the bar       |
+| `transparent` | System height, drawn in the window's background colour | In the bar     | Below the bar       |
+| `overlay`     | None drawn; your page shows through                    | Over your page | At the window's top |
+| `hidden`      | None                                                   | None           | At the window's top |
+
+`hidden` keeps the window's rounded corners, shadow and resizing. Draw your own close, minimise and zoom controls if
+you want any.
+
+**`titleBarSize`** picks one of the bar heights macOS lays out itself, with the window buttons placed and centred by
+the OS: a standard title bar, a compact toolbar's bar (`medium`), or a toolbar's bar (`large`). On macOS 27 they're
+32, 40 and 52 px. The heights change between macOS versions, so size your own bar from `insets().height` instead of
+hardcoding them. It has no effect with `hidden`.
+
+**`titleVisible`** shows the window's title in the bar. With `overlay`, `true` draws it over your page, centred in
+the bar's area. It's never shown with `hidden`.
+
+**`windowButtons`** shows or hides each button with `close`, `minimize` and `zoom`. A hidden button keeps its slot,
+so hiding `zoom`, the last one, leaves no gap. `position` moves the buttons to an exact place: `left` is the distance
+from the window's left edge to the first button, and `centerY` is from the window's top edge to the buttons' vertical
+centre, both in CSS pixels. It's kept through resizing and leaving full screen. Prefer `titleBarSize` for a native
+look; `position` is for a placement the three sizes don't give.
+
+**`appearance`** is the title bar's light or dark look, so its text and buttons stay readable on your colours. It's
+the whole window's appearance, so your page's `prefers-color-scheme` follows it too. An app with its own theme switch
+sets it to match.
+
+**`backgroundColor`** is the window's own colour: what shows before your page paints, behind a transparent page, and
+in a `transparent` title bar. Your page's own background still paints over it.
+
+### Startup-only options
+
+| Key           | Values                                          | Default          |
+| ------------- | ----------------------------------------------- | ---------------- |
+| `showWhen`    | `"immediately"`, `"firstPaint"`, `"showCalled"` | `"immediately"`  |
+| `showTimeout` | Milliseconds, `0` or more                       | `3000`           |
+| `size`        | `width` and `height`                            | 800 × 600        |
+| `minSize`     | `width` and `height`                            | No minimum       |
+| `title`       | Text                                            | The project name |
+| `tabFocus`    | `"system"`, `"all"`                             | `"system"`       |
+| `frameRate`   | `"60fps"`, `"display"`                          | `"60fps"`        |
+
+**`showWhen`** decides when the window first appears at launch:
+
+- `immediately`: as the app starts, before your page has drawn anything.
+- `firstPaint`: once your page has drawn its first frame, so the window appears already drawn. A launch screen
+  written inline in `index.html` is on screen by then. Your page must import `@chain/sdk`; a page that never does
+  waits for the timeout.
+- `showCalled`: when your page calls `show()`, for an app that waits for its
+  own data.
+
+**`showTimeout`** is how long before the window appears anyway, so a page that fails to load or never calls `show()`
+still gets a window. It's ignored with `immediately`.
+
+**`size`** is the size the window opens at, centred on the screen. **`minSize`** is the smallest the user can resize
+it to; with `minSize` and no `size`, the window opens at least that big. Both are in CSS pixels at 100% page zoom and
+measure the area your page gets: below a `standard` or `transparent` title bar, or the whole window with `overlay` or
+`hidden`. `size` can't be smaller than `minSize`. The size isn't remembered between launches.
+
+**`title`** is the window's title, as the title bar, the Window menu and Mission Control show it. It isn't the app's
+name in the menu bar and Dock.
+
+**`tabFocus`** decides which elements Tab moves focus to. `system` follows the OS setting; on macOS, with Keyboard
+navigation off in System Settings (its default), Tab reaches only text fields and lists, not buttons or links. `all`
+reaches every focusable element whatever the setting; on macOS Option-Tab then moves through the reduced set instead.
+
+**`frameRate`** decides how often your page draws. `60fps` is at most about 60 frames a second, whatever the display.
+`display` draws as often as the display refreshes (120 on a ProMotion screen, 144 on a 144 Hz monitor) for CSS
+transitions, Web Animations and `requestAnimationFrame` alike. On a 60 Hz display nothing changes, and the OS still
+slows an idle or hidden page down. It covers your app's own page only, not [Browser view](/capabilities/browser-view/)
+views or [Browser](/capabilities/browser/) windows.
+
+### `availability()`
+
+Resolves with which options work on this computer. It never rejects. When `available` is `false`, this isn't a Chain
+window and every other flag is `false`.
+
+Options that don't work here are accepted and have no effect; they're never an error. Use the flags to decide what
+your own UI draws: for example, draw your own top bar only where `titleBarStyles.overlay` is `true`.
+
+The flags are `titleBarStyles` (one per style), `titleBarSize`, `titleVisible`, `windowButtonsPosition`,
+`windowButtonsVisibility`, `appearance`, `backgroundColor`, `dragRegions`, `startDrag`, `titleBarInsets`,
+`fullScreen`, `showWhen` (one per mode) and `displayFrameRate`.
+
+### `options()` and `setOptions(options)`
+
+`options()` resolves with the chrome options in effect for this window: defaults filled in, and options this
+platform can't do shown as what actually applies. `overlay` on Windows reads back as `standard`, for example.
+
+`setOptions(options)` changes the chrome options of the window the calling page is in.
+
+- Only the fields you give change. `windowButtons` merges field by field.
+- `null` puts a field back to its default.
+- Changes last until the app quits. The next launch starts from `package.json` again.
+- An invalid value rejects `INVALID_ARGUMENT` and changes nothing. So does a
+  startup-only key: those decide the window's first moment, so runtime is too late.
+
+### `show()`, `isShown()` and `onShown(listener)`
+
+These go with the `showWhen` startup option.
+
+- `show()` shows the window if it hasn't appeared yet. Otherwise it does nothing and resolves. It's safe to call in
+  any mode, any number of times.
+- `isShown()` resolves with whether the window has appeared. Once `true` it stays `true`: minimising, full screen and
+  hiding the app don't change it.
+- `onShown(listener)` calls your listener once, when the window appears, or right away if it already has. There's no
+  need to check `isShown()` first. It returns a function that stops listening.
+
+```ts
+await loadWorkspace();
+await desktop.window.show(); // with "showWhen": "showCalled"
+
+desktop.window.onShown(startLaunchAnimation);
+```
+
+### `insets()` and `onInsetsChange(listener)`
+
+`insets()` resolves with where the system chrome is drawn over your page, in CSS pixels from the page's top-left
+corner:
+
+- `height`: the title bar's height with `overlay`. It's 0 with every other style and in full screen.
+- `windowButtons`: the visible buttons' bounding rectangle, or `null` when none are over your page.
+- `left` and `right`: the space from that edge of the page to the far edge of the buttons, for padding a top bar. 0
+  when there are no buttons on that side. On macOS the buttons are on the left.
+
+`onInsetsChange` calls your listener whenever `insets()` would answer differently: a style or button change, entering
+or leaving full screen. It returns a function that stops listening.
+
+For layout, the CSS variables are usually simpler. Chain keeps these up to date on the document's root element, all
+in `px`:
+
+| Property                                              | Value                                  |
+| ----------------------------------------------------- | -------------------------------------- |
+| `--chain-title-bar-height`                            | `height`                               |
+| `--chain-title-bar-inset-left`                        | `left`                                 |
+| `--chain-title-bar-inset-right`                       | `right`                                |
+| `--chain-window-buttons-x`, `-y`, `-width`, `-height` | `windowButtons`, or 0 when it's `null` |
+
+They're set a moment after the page starts, not on its very first frame, so give each a fallback:
+`var(--chain-title-bar-height, 52px)`.
+
+### `isFullScreen()` and `onFullScreenChange(listener)`
+
+`isFullScreen()` resolves with whether the window is in full screen. `onFullScreenChange` calls your listener with
+`true` or `false` when it changes, and returns a function that stops listening. Entering full screen also fires
+`onInsetsChange`.
+
+While the window is in full screen, the root element also has the `data-chain-full-screen` attribute, for CSS.
+
+### `startDrag()` and drag regions
+
+Put `data-chain-drag-region` on an element to make it, and everything inside it, drag the window on a primary-button
+press. Interactive elements inside it keep working normally: buttons, links, inputs, selects, textareas, labels,
+`summary`, editable and focusable elements, and elements with a control's ARIA role. So does anything inside an
+element marked `data-chain-drag-region="false"`.
+
+```tsx
+<header data-chain-drag-region>
+	<h1>Notes</h1>
+	<button>Still clickable</button>
+	<div data-chain-drag-region="false">
+		<Tabs />
+	</div>
+</header>
+```
+
+Double-clicking a drag region does what the OS does for a title bar: on macOS, whatever System Settings says (zoom,
+minimise or nothing); on Windows and Linux, maximise or restore.
+
+`startDrag()` moves the window with the pointer, for apps with their own pointer handling. Call it from a
+primary-button `pointerdown` or `mousedown`. Called with no button held, nothing moves.
+
+### `open(options)`, `closeWindow(id)` and `onWindowClosed(listener)`
+
+`open` opens another window of your app on one of its own routes, or brings it forward when `id` is already open.
+
+- `id` names the window: lowercase letters, digits and dashes.
+- `route` is one of your app's own pages, starting with `/`, such as `/settings`.
+- `title` sets its title. `width` and `height` set its size in CSS pixels; give both or neither.
+
+`closeWindow(id)` closes that window, and does nothing if it isn't open. `onWindowClosed` calls your listener with a
+window's `id` when an opened window closes, whether the user closed it or `closeWindow()` did. It returns a function
+that stops listening.
+
+```ts
+await desktop.window.open({
+	id: 'settings',
+	route: '/settings',
+	title: 'Settings',
+	width: 640,
+	height: 480
+});
+
+desktop.window.onWindowClosed((id) => {
+	if (id === 'settings') reloadPreferences();
+});
+```
+
+### `send(data, to?)` and `onMessage(listener)`
+
+`send` passes JSON `data` to another window of your app. `to` is the window's id, or `"main"` for the first window.
+Without `to`, every other window gets it.
+
+`onMessage` calls your listener with `{ from, data }` for each message sent to this window. `from` is the sender's
+id, `"main"` for the first window. It returns a function that stops listening.
+
+```ts
+// In the settings window
+await desktop.window.send({ type: 'theme-changed', theme: 'dark' }, 'main');
+
+// In the main window
+desktop.window.onMessage(({ from, data }) => {
+	if (from === 'settings') applySettingsChange(data);
+});
+```
+
+## Behavior
+
+- **Nothing changes until you ask.** Every option's default keeps the standard system title bar.
+- **A hidden window is still launched.** With `firstPaint` or `showCalled`, the app starts as usual while it waits:
+  the Dock icon or taskbar entry and the menu bar are there, and your page runs normally, with scripts, timers and
+  animation frames. The window just isn't drawn and lets clicks through.
+- **Showing never takes focus from another app.** The window appears where a normal launch would put it: in front
+  and focused if your app is still active, behind if the user switched away meanwhile.
+- **Only the first appearance counts.** Reloading the page, or a hot reload in `chain dev`, never hides the window
+  again.
+- **Drag regions need the SDK.** Your page must import `@chain/sdk` for `data-chain-drag-region` to work. Elements
+  added later are picked up. A page zoomed with the webview's own zoom isn't supported.
+- **On macOS a press in a drag region goes to the window, not your page,** like a real title bar, so dragging an
+  inactive window works in one go. Hover and clicks on the interactive parts still reach your page.
+- **Extra windows share the app.** An opened window gets the same `chain.window` look and the whole SDK. A terminal
+  session, a folder grant or a model belongs to the app, not to the window that made it, so another window can keep
+  using it, and closing a window doesn't stop anything it was showing.
+- **The first window is the app.** Closing it ends the app and closes the others.
+
+### Platform differences
+
+Options a platform can't do are accepted and ignored. `availability()` reports the same thing at runtime.
+
+| Option                                | macOS                                   | Windows                            | Linux                             |
+| ------------------------------------- | --------------------------------------- | ---------------------------------- | --------------------------------- |
+| `standard`, `hidden`                  | Yes                                     | Yes (`hidden` has no OS frame)     | Yes (`hidden` has no decorations) |
+| `transparent`, `overlay`              | Yes                                     | Falls back to `standard`           | Falls back to `standard`          |
+| `titleBarSize`                        | Yes                                     | Ignored                            | Ignored                           |
+| `titleVisible`                        | Yes                                     | Ignored                            | Ignored                           |
+| `windowButtons` visibility, position  | Yes                                     | Ignored                            | Ignored                           |
+| `appearance`                          | Yes                                     | Yes (title bar)                    | Best effort                       |
+| `backgroundColor`                     | Yes                                     | Yes                                | Yes                               |
+| Drag regions, `startDrag()`           | Yes                                     | Yes                                | Yes                               |
+| Insets                                | Yes                                     | All zero (no chrome over the page) | All zero                          |
+| Full screen                           | Yes                                     | Yes                                | Yes                               |
+| `showWhen` `firstPaint`, `showCalled` | Yes                                     | Falls back to `immediately`        | Falls back to `immediately`       |
+| `size`, `minSize`, `title`            | Yes                                     | Yes                                | Yes                               |
+| `tabFocus` `all`                      | Yes                                     | Already the behavior               | Already the behavior              |
+| `frameRate` `display`                 | Yes, where `displayFrameRate` is `true` | Already the behavior               | Not checked                       |
+
+## Errors
+
+| Code               | When                                                                                                                                                                                                                            |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UNSUPPORTED`      | Called outside a Chain app. `availability()` never rejects, so check it first.                                                                                                                                                  |
+| `INVALID_ARGUMENT` | `setOptions()` got an unknown key or style, a malformed colour, a negative or non-finite position, or a startup-only key (`showWhen`, `showTimeout`, `size`, `minSize`, `title`, `tabFocus`, `frameRate`). Nothing was changed. |
+| `NATIVE_FAILURE`   | Anything else.                                                                                                                                                                                                                  |
+
+Invalid options in `package.json` aren't an error code: the app stops at startup with a message naming the key.
+
+## Not included
+
+- **No changing the size, minimum size or title while the app runs,** and no control of the window's position.
+- **Nothing is remembered between launches:** not the size or position, and not changes made with `setOptions()`.
+- **No hiding the window again** after its first appearance. `showWhen` is about launch only.
+- **No replacement window buttons for `hidden`.** Drawing them is your app's job.
+- **No toolbars, title bar accessories, tabs in the title bar or document icon.**
+- **No translucent materials** behind the page.
+- **No caption-button overlay on Windows.** `overlay` falls back to `standard` there.
+- **No window groups,** and no restoring the size or position of opened windows.

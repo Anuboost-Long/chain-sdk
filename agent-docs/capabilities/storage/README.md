@@ -49,12 +49,12 @@ Declare the schema, then let the CLI write the migration:
 
 ```ts
 // src/lib/db/schema/note.ts
-import { PrimaryKey, Table } from "@chain/sdk/schema";
+import { PrimaryKey, Table } from '@chain/sdk/schema';
 
 @Table()
 export class Note {
-  @PrimaryKey({ autoIncrement: true }) id!: number;
-  title!: string;
+	@PrimaryKey({ autoIncrement: true }) id!: number;
+	title!: string;
 }
 ```
 
@@ -63,25 +63,28 @@ chain migration add create-notes   # writes db/migrations/0001-create-notes.ts (
 ```
 
 ```ts
-import { desktop } from "@chain/sdk";
-import { migrations } from "./lib/db/migrations";
-import type { Note } from "./lib/db/schema";
+import { desktop } from '@chain/sdk';
+import { migrations } from './lib/db/migrations';
+import type { Note } from './lib/db/schema';
 
 await desktop.storage.migrate(migrations); // on startup; applies what hasn't run
 
-const result = await desktop.storage.execute("INSERT INTO note (title) VALUES (?1)", ["hello"]);
+const result = await desktop.storage.execute('INSERT INTO note (title) VALUES (?1)', ['hello']);
 // result: { rowsAffected: 1, lastInsertId: 1 }
 
-const rows = await desktop.storage.query<Note>("SELECT id, title FROM note");
+const rows = await desktop.storage.query<Note>('SELECT id, title FROM note');
 
 // Or typed, through the class:
-const notes = desktop.storage.table<Note>("note");
-const note = await notes.insert({ title: "hello" });             // the stored row
-await notes.update(note.id, { title: sql`upper(title)` });       // import { sql } from "@chain/sdk"
-const recent = await notes.where({ id: [1, 2] }).orderBy("id desc").all();
+const notes = desktop.storage.table<Note>('note');
+const note = await notes.insert({ title: 'hello' }); // the stored row
+await notes.update(note.id, { title: sql`upper(title)` }); // import { sql } from "@chain/sdk"
+const recent = await notes
+	.where({ id: [1, 2] })
+	.orderBy('id desc')
+	.all();
 
 await desktop.storage.transaction(async (tx) => {
-  await tx.table<Note>("note").delete({ id: note.id });            // tx, never desktop.storage, in here
+	await tx.table<Note>('note').delete({ id: note.id }); // tx, never desktop.storage, in here
 });
 ```
 
@@ -122,6 +125,3 @@ wiring needed per app.
   (`storage_migrate`/`storage_query`/`storage_execute`, lazy-open via
   `StorageState`) that every scaffolded app gets. This is the file
   `chain update` propagates — see `agent-docs/framework/command/README.md`.
-- `apps/playground/src-tauri/src/lib.rs` — same wiring, kept in sync by
-  hand (playground isn't `chain init`-managed) so the framework's own
-  proof app demonstrates every capability, not just `platform`.

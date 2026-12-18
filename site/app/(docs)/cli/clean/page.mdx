@@ -11,7 +11,7 @@ export const metadata = {
 </div>
 
 ```bash
-chain clean         # this app: release builds, and its own code in the shared cache
+chain clean         # this app: its release build cache, and its own code in the shared cache
 chain clean --all   # the whole shared dev cache, for every Chain app
 ```
 
@@ -19,7 +19,7 @@ chain clean --all   # the whole shared dev cache, for every Chain app
 
 ```text
 $ chain clean
-Removed this app's release builds (1.1 GB) at /Users/you/Projects/notes-app/.chain/native/target.
+Removed this app's release build cache (1.1 GB) at /Users/you/Projects/notes-app/.cached.
 Removed this app's own crate from the shared dev cache at /Users/you/Library/Caches/chain/target.
 Run `chain clean --all` to clear the shared dependencies too.
 
@@ -32,13 +32,13 @@ Every Chain app's next `chain dev` recompiles its dependencies once.
 
 | Command             | Removes                                                                                  | Next build            |
 | ------------------- | ---------------------------------------------------------------------------------------- | --------------------- |
-| `chain clean`       | This app's release builds, and this app's own code in the shared dev cache.              | Rebuilds your app's code only. |
+| `chain clean`       | This app's release build cache (`.cached/`), and this app's own code in the shared dev cache. | Rebuilds your app's code only. |
 | `chain clean --all` | The entire shared dev cache in `~/Library/Caches/chain/target`, used by all your Chain apps. | Recompiles Tauri and every dependency once, a few minutes. |
 
 ## Behavior
 
-- **Only build output is removed.** Your source, `.chain/native` config, and app data are never touched.
-- **Nothing is deleted unless you run it.** `chain dev` and `chain build` only print a one-line reminder when a cache
-  passes 8 GB.
+- **Only build caches are removed.** Your source, the built app in `release/`, and app data are never touched.
+- **Managed caches clear automatically at 8 GB.** `chain dev` clears the shared cache before starting and `chain build`
+  clears the release cache after a successful build. Custom `CARGO_TARGET_DIR` locations are never auto-cleaned.
 - **`chain clean` runs inside an app; `--all` runs anywhere.**
 - **It respects `CARGO_TARGET_DIR`.** If you set your own cache location, that's the one it cleans.

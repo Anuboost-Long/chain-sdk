@@ -72,6 +72,20 @@ PDF page, a scan, a photo) and resolves
 `UNSUPPORTED`; apps fall back to `recognizeText`. Pass `image` as it is —
 render PDF pages at about 2× so small table text stays legible.
 
+## `desktop.vision.segmentPeople(image, options?)`
+
+Resolves a grayscale PNG (as bytes) the same size as `image`: 255 on a
+person, 0 elsewhere, soft values on hair and shoulder edges. Every person
+found counts; nobody found is an all-zero mask, not an error. Offline,
+no permission prompt.
+
+- `accurate` (default `false`) picks the quality level. Fast is meant for
+  previews and for running over every frame of a clip; accurate is finer
+  and several times slower.
+- `image` is PNG, JPEG or anything the OS decodes. The mask matches the
+  decoded pixels; a photo with an EXIF rotation is masked as displayed.
+- The mask is a picture only: no person count, boxes or confidence.
+
 ## `desktop.vision.languages()`
 
 Resolves the BCP-47 tags `recognizeText` accepts on this machine for the
@@ -106,6 +120,9 @@ extensions. See `research/WINDOWS.md`.
   (dates, links) or per-word boxes, and doesn't convert to Markdown or
   HTML — the app renders the structure. Pictures in a PDF come from the
   app's own renderer, not from here.
+- `segmentPeople` doesn't separate people from each other, name body
+  parts, or cut out anything other than people. It takes one still; a
+  video is the app's loop over frames.
 - No handwriting-specific mode, no custom word lists, no region-of-
   interest cropping — the app can crop before calling.
 - Not a reference-based API. If an app ever needs to OCR stored images

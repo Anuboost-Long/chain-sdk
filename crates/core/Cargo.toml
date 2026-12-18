@@ -24,14 +24,34 @@ reqwest = "0.12"
 tiny_http = "0.12"
 # Audio decoding for model-based transcription (src/sherpa/). MPL-2.0,
 # file-level copyleft: using it unmodified carries no obligation beyond
-# its notice. No Opus decoder exists in it — see speech/research/WINDOWS.md.
-symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mp3", "wav", "pcm", "flac", "ogg", "vorbis", "mkv", "caf", "aiff"] }
+# its notice. It has no Opus decoder (not in 0.6 either), hence opus-decoder:
+# pure Rust (MIT/Apache-2.0), passes RFC 8251's conformance vectors, and
+# needs no cmake, unlike the libopus bindings — see speech/research/MACOS.md.
+symphonia = { version = "0.5", optional = true, default-features = false, features = ["aac", "isomp4", "mp3", "wav", "pcm", "flac", "ogg", "vorbis", "mkv", "caf", "aiff"] }
+opus-decoder = { version = "0.1", optional = true }
 # files::pick — the OS open panel attached to the app window (a sheet on
 # macOS via beginSheetModalForWindow, not wry's app-modal runModal). The
 # parent comes in through raw-window-handle's traits, so this crate never
 # depends on Tauri. See agent-docs/capabilities/files/research/MACOS.md.
 rfd = "0.17"
 raw-window-handle = "0.6"
+# folders: canonical paths without Windows' `\\?\` prefix, and OS change
+# notifications (FSEvents, ReadDirectoryChangesW). Both MIT/Apache-2.0 or CC0.
+dunce = "1"
+notify = "8"
+# terminal: pseudo-terminals (openpty on macOS, ConPTY on Windows), from
+# the WezTerm project. MIT.
+portable-pty = "0.9"
+anyhow = "1"
+# sql_server: Chain's fork of tiberius (crates/tiberius, see its CHAIN_FORK.md)
+# over tokio, with rustls (OS certificate store via rustls-native-certs): the
+# native-tls feature fails against SQL Server 2022 on macOS, see
+# agent-docs/capabilities/sql-server/research/MACOS.md. Tauri already builds
+# tokio, so nothing new ships there.
+tiberius = { path = "../tiberius", optional = true, default-features = false, features = ["tds73", "rustls", "sql-browser-tokio"] }
+tokio = { version = "1", optional = true, features = ["net", "time", "sync", "rt", "macros"] }
+tokio-util = { version = "0.7", optional = true, features = ["compat"] }
+futures-util = { version = "0.3", optional = true, default-features = false, features = ["std"] }
 # models: SHA-256 of downloads and archive extraction (all MIT/Apache-2.0).
 sha2 = "0.10"
 tar = "0.4"
@@ -40,17 +60,28 @@ flate2 = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # embeddings: Hugging Face tokenizer.json (Apache-2.0). fancy-regex, not
 # the default onig, keeps it pure Rust; no progress bars or hub downloads.
-tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
+tokenizers = { version = "0.23", optional = true, default-features = false, features = ["fancy-regex"] }
 # dev_trace: app/webview process memory and CPU for `chain inspect --trace`.
 # Only with the dev-trace feature, which only `chain dev` enables.
 sysinfo = { version = "0.37", optional = true, default-features = false, features = ["system"] }
 
 [features]
+# The capabilities with native weight of their own — sherpa-onnx, Swift
+# bridges, audio codecs, a tokenizer. All on by default (chain dev, the
+# playground, chain-core's tests); `chain build` turns on only the ones the
+# app calls (packages/cli/src/features.ts). Everything else always compiles.
+default = ["speech", "embeddings", "audio-recorder", "vision", "share", "sql-server"]
+speech = ["dep:symphonia", "dep:opus-decoder", "dep:objc2-speech", "dep:objc2-avf-audio"]
+embeddings = ["dep:tokenizers"]
+audio-recorder = []
+vision = ["dep:objc2-vision", "dep:objc2-image-io", "dep:objc2-core-video", "dep:objc2-core-graphics", "dep:png"]
+share = []
+sql-server = ["dep:tiberius", "dep:tokio", "dep:tokio-util", "dep:futures-util"]
 # Text-to-speech. Links sherpa-onnx's TTS-enabled build, which includes
 # espeak-ng (GPL-3.0) — so it's off unless an app opts in with package.json
 # "chain": { "gpl": true } (chain dev/build then pass chain-core/tts).
 # See agent-docs/capabilities/models/research/LICENSING.md.
-tts = []
+tts = ["speech"]
 # `chain inspect --trace` (src/dev_trace.rs). Passed only by `chain dev`,
 # never `chain build`.
 dev-trace = ["dep:sysinfo"]
@@ -64,29 +95,43 @@ bzip2 = "0.5"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
+# http's trustLoopbackCertificates tests: a self-signed loopback HTTPS server.
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 # vision (Vision's text recognizer) and speech's pre-macOS-26 fallback
 # (SFSpeechRecognizer) reach Apple frameworks through objc2's generated
 # bindings; SpeechAnalyzer goes through swift/ (build.rs). See
 # agent-docs/capabilities/vision/research/MACOS.md and speech/research/MACOS.md.
 [target.'cfg(target_os = "macos")'.dependencies]
+# credentials: the login keychain. Already built by reqwest's native-tls.
+security-framework = "3"
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-core-foundation = "0.3"
-objc2-vision = "0.3"
-objc2-image-io = "0.3"
-objc2-speech = "0.3"
-objc2-avf-audio = "0.3"
+objc2-vision = { version = "0.3", optional = true }
+objc2-core-video = { version = "0.3", optional = true, default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-core-graphics = { version = "0.3", optional = true, default-features = false, features = ["std", "CGImage"] }
+# person masks are returned as encoded grayscale PNG
+png = { version = "0.17", optional = true }
+objc2-image-io = { version = "0.3", optional = true }
+objc2-speech = { version = "0.3", optional = true }
+objc2-avf-audio = { version = "0.3", optional = true }
 block2 = "0.6"
 # files::open/reveal: NSWorkspace; browser: the window's title bar height;
-# window: the title bar, its buttons and their placement.
+# window: the title bar, its buttons and their placement; browser_view:
+# input inside a view, its context menu, and a page's file-upload panel.
 # Same version Tauri already builds, so nothing new ships.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSResponder", "NSView", "NSWindow", "NSControl", "NSButton"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSWorkspace", "NSPasteboard", "NSBitmapImageRep", "NSImageRep", "NSResponder", "NSView", "NSWindow", "NSControl", "NSButton", "NSEvent", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSApplication", "NSGraphics", "NSMenu", "NSMenuItem", "NSUserInterfaceItemIdentification"] }
 # browser: clearing a session's WKWebsiteDataStore, the page's
-# back/forward state, and closing popups that call window.close(). Same version wry already builds.
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWebsiteDataRecord", "WKNavigation", "WKUIDelegate"] }
+# back/forward state, and closing popups that call window.close();
+# browser_view: its own navigation/UI delegates, rules and page scripts. Same version wry already builds.
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWebsiteDataRecord", "WKNavigation", "WKUIDelegate", "WKNavigationDelegate", "WKNavigationAction", "WKFrameInfo", "WKWindowFeatures", "WKPreferences", "WKSecurityOrigin", "WKOpenPanelParameters", "WKContentRuleList", "WKContentRuleListStore", "WKContentWorld", "WKScriptMessage", "WKScriptMessageHandler", "WKScriptMessageHandlerWithReply", "WKUserContentController", "WKUserScript", "WKError"] }
+
 # dev_launch: posix_spawn + dlsym for relaunching a `chain dev` binary
-# responsible for its own permission prompts.
+# responsible for its own permission prompts; process_tree: signalling a
+# spawned process's whole group.
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 # vision on Windows: WinRT's Windows.Media.Ocr, called directly — no .NET.

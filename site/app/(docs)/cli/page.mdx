@@ -1,13 +1,13 @@
 export const metadata = {
-  title: "CLI",
-  description: "Every chain command at a glance."
+	title: 'CLI',
+	description: 'Every chain command at a glance.'
 };
 
 # CLI
 
 <div className="lead">
-  The <code>chain</code> command creates apps, runs and builds them, keeps them up to date with the framework, and
-  manages their database.
+	The <code>chain</code> command creates apps, runs and builds them, keeps them up to date with the
+	framework, and manages their database.
 </div>
 
 ```bash
@@ -17,18 +17,19 @@ chain --version   # print the CLI version
 
 ## Commands
 
-| Command                                       | What it does                                                             | Run from      |
-| --------------------------------------------- | ------------------------------------------------------------------------ | ------------- |
-| [`chain init <name>`](/cli/init/)             | Create a new app in a new folder.                                        | Anywhere      |
-| [`chain dev`](/cli/dev/)                      | Run the app with hot reload and condensed output.                        | Inside an app |
-| [`chain build`](/cli/build/)                  | Build a release binary and installer.                                    | Inside an app |
-| [`chain update`](/cli/update/)                | Merge framework updates into the app, keeping your edits.                | Inside an app |
-| [`chain inspect`](/cli/inspect/)              | Drive the running dev window from the terminal.                          | Inside an app |
-| [`chain migration add <name>`](/cli/migration/) | Generate a migration from your schema classes' changes.                | Inside an app |
-| [`chain database update`](/cli/database/)     | Apply pending migrations, or revert to an earlier version.               | Inside an app |
-| [`chain database list`](/cli/database/)       | Show each migration and whether it has been applied.                     | Inside an app |
-| [`chain clean`](/cli/clean/)                  | Free disk space used by build caches.                                    | Inside an app |
-| [`chain doctor`](/cli/doctor/)                | Check for, and optionally install, the Rust toolchain.                   | Anywhere      |
+| Command                                         | What it does                                               | Run from      |
+| ----------------------------------------------- | ---------------------------------------------------------- | ------------- |
+| [`chain init <name>`](/cli/init/)               | Create a new app in a new folder.                          | Anywhere      |
+| [`chain dev`](/cli/dev/)                        | Run the app with hot reload and condensed output.          | Inside an app |
+| [`chain build`](/cli/build/)                    | Build a release binary and installer.                      | Inside an app |
+| [`chain update`](/cli/update/)                  | Merge framework updates into the app, keeping your edits.  | Inside an app |
+| [`chain inspect`](/cli/inspect/)                | Drive the running dev window from the terminal.            | Inside an app |
+| [`chain migration add <name>`](/cli/migration/) | Generate a migration from your schema classes' changes.    | Inside an app |
+| [`chain database update`](/cli/database/)       | Apply pending migrations, or revert to an earlier version. | Inside an app |
+| [`chain database list`](/cli/database/)         | Show each migration and whether it has been applied.       | Inside an app |
+| [`chain updates key <file>`](/cli/updates/)     | Make the key pair that signs the app's updates.            | Inside an app |
+| [`chain clean`](/cli/clean/)                    | Free disk space used by build caches.                      | Inside an app |
+| [`chain doctor`](/cli/doctor/)                  | Check for, and optionally install, the Rust toolchain.     | Anywhere      |
 
 ## A typical day
 

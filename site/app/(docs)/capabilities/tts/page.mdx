@@ -1,0 +1,245 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Text to speech',
+	description: 'desktop.tts: speak text on the device with downloaded voice models.'
+};
+
+# Text to speech
+
+<div className="lead">
+	Read text aloud with a voice model the user downloaded, entirely on their computer. Speak one
+	paragraph at a time, or turn a whole page into a single audio file with the timing of every
+	sentence.
+</div>
+
+<PlatformSupport name="tts" />
+
+## Example
+
+Text to speech is off until your app opts in, which puts it under GPL-3.0 obligations; see
+[GPL-3.0 opt-in](#gpl-30-opt-in) before you add this:
+
+```json title="package.json"
+"chain": { "gpl": true }
+```
+
+A read-aloud button. The voice model was installed earlier with [Models](/capabilities/models/); the names of the
+files inside it come from your app's own catalog.
+
+```tsx title="src/components/ReadAloud.tsx"
+import { desktop, type SynthesizeOptions } from '@chain/sdk';
+import { useRef } from 'react';
+
+const voice: SynthesizeOptions = {
+	modelId: 'kokoro-multi-lang-v1-0',
+	config: {
+		type: 'kokoro',
+		model: 'model.onnx',
+		voices: 'voices.bin',
+		tokens: 'tokens.txt',
+		dataDir: 'espeak-ng-data'
+	},
+	voice: 3
+};
+
+export function ReadAloud({ paragraph }: Readonly<{ paragraph: string }>) {
+	const audio = useRef<HTMLAudioElement>(null);
+	const spoken = useRef<string>(undefined);
+
+	async function speak() {
+		if (spoken.current) await desktop.files.delete(spoken.current);
+		spoken.current = await desktop.tts.synthesize(paragraph, voice);
+
+		const player = audio.current;
+		if (!player) return;
+		player.src = await desktop.files.url(spoken.current);
+		await player.play();
+	}
+
+	return (
+		<>
+			<button onClick={speak}>Read aloud</button>
+			<audio ref={audio} />
+		</>
+	);
+}
+```
+
+### A whole page as one recording
+
+`compile()` speaks a list of sentences into one audio file and tells you where each sentence sits in it, so you can
+highlight the text as it plays:
+
+```ts
+const book = await desktop.tts.compile(sentences, voice, (fraction) => setProgress(fraction));
+
+audio.src = await desktop.files.url(book.file);
+audio.ontimeupdate = () => {
+	highlight(book.segments.findIndex((segment) => audio.currentTime < segment.end));
+};
+```
+
+Save `book.file` and `book.segments` with the page. To remove the audio later, call
+`desktop.files.delete(book.file)`.
+
+### Letting the model go
+
+A loaded voice model holds hundreds of megabytes of memory. Free it after a minute without use, or right away when
+the user turns read-aloud off:
+
+```ts
+await desktop.tts.setIdleUnload(60_000);
+await desktop.tts.unload();
+```
+
+## API
+
+<ContractSource name="tts" />
+
+Every method that takes a model takes two things: `modelId`, the id it was installed under with
+[Models](/capabilities/models/), and `config`, which says what family the model is and which of its files and folders
+is which, by name relative to the model:
+
+- `kokoro`: `model`, `voices`, `tokens`, and optionally `dataDir`, `dictDir` (the dictionary folder for Chinese),
+  `lexicon`, `lang` and `speakers`.
+- `vits`, for Piper and other VITS voices: `model`, `tokens`, and optionally `dataDir`, `dictDir`, `lexicon` and
+  `speakers`.
+- `kitten`: `model`, `voices`, `tokens`, and optionally `dataDir` and `speakers`.
+
+`dataDir` is the pronunciation data folder that comes inside the downloaded model. `speakers` is your catalog's list
+of voice names in id order, because the model files don't carry names.
+
+### `voices(modelId, config)`
+
+Resolves with one `{ id, name, language? }` per voice in the model, in id order. Pass an `id` as `voice` when
+speaking.
+
+- `name` comes from `config.speakers`, or is `"Voice N"` when you gave none.
+- `language` is a BCP-47 tag, filled in for Kokoro voices whose names follow Kokoro's naming (for example a name
+  starting `af_` is `en-US`, `bf_` is `en-GB`, `zf_` is `zh`).
+- The model is loaded if it isn't already.
+
+### `synthesize(text, options)`
+
+Speaks `text` and resolves with a [Files](/capabilities/files/) reference to a 16-bit mono WAV at the model's own
+sample rate. Play it through `desktop.files.url()`, and delete it with `desktop.files.delete()` when you're done: the
+file is yours like any other stored file.
+
+- `voice` is a voice id from `voices()`. The default is `0`.
+- `speed` is from `0.25` to `4`. The default is `1`.
+- The whole file exists when the promise resolves; nothing is streamed. Split long text into paragraphs yourself.
+- Calls run one at a time. A second call waits for the first.
+
+### `compile(segments, options, onProgress?)`
+
+Speaks every string in `segments`, in order, into one AAC `.m4a` file, and resolves with:
+
+- `file`: a [Files](/capabilities/files/) reference. Deleting it with `desktop.files.delete()` removes the audio
+  completely.
+- `duration`, in seconds.
+- `segments`: one `{ start, end }` per input segment, in the same order and in seconds. They sit back to back: the
+  first starts at `0`, each one ends where the next starts, and the last ends at `duration`. The pause a voice leaves
+  after a segment belongs to that segment.
+
+`options` are the same as for `synthesize`, with one voice for the whole recording. `onProgress` gets a fraction
+from 0 to 1, by characters spoken so far.
+
+You decide what a segment is: a sentence, a heading, a list item. Chain never splits the text, so your mapping from
+a segment back to the text on screen stays exact.
+
+It takes a while, so start it only when the user asks. Nothing is stored until it succeeds: a compile that's
+cancelled or fails leaves no file behind. The file is about 0.5 MB per minute of audio.
+
+### `cancel()`
+
+Stops the running `compile()`, which rejects with `CANCELLED` once the segment being spoken has finished. It does
+nothing when no compile is running. A cancelled compile can't be resumed.
+
+### `setIdleUnload(ms)`
+
+Frees the loaded model once no call has used it for `ms` milliseconds. `0` or `null` keeps it loaded, which is the
+default.
+
+- Call it at any time. A new value applies at once and is still counted from the last call, so lowering it below the
+  time the model has already been idle frees it right away.
+- `ms` must be a whole number, 0 or more.
+- It lasts until the app quits, including across page reloads, and counts calls from every window.
+
+### `unload()`
+
+Frees the loaded model and resolves once it's freed. It does nothing when no model is loaded.
+
+## Behavior
+
+- **Opt-in.** Nothing works without `"chain": { "gpl": true }`; see [GPL-3.0 opt-in](#gpl-30-opt-in).
+- **Compiled in only when used.** With the opt-in set, `chain build` includes text to speech in a release only when
+  a file under `src/` calls `desktop.tts` or `package.json` lists it in `"chain.capabilities"`; see
+  [chain build](/cli/build/).
+- **One model stays loaded.** Speaking paragraph after paragraph doesn't pay the loading cost each time. Using a
+  different model loads that one instead.
+- **Freeing never interrupts.** A `voices` or `synthesize` call in progress keeps the model loaded until it finishes,
+  and a running `compile` counts as in use from start to end. `unload()` waits for them, and the idle time counts
+  from when the last call finished.
+- **The next call loads the model again,** as the first one did.
+- **Freed memory may not all return at once.** How much the OS gets back right away is up to the system. The rest
+  is reused by the next load, so loading and unloading repeatedly doesn't grow memory.
+- **One compile at a time.** `synthesize` calls still run between a compile's segments, so read-aloud keeps working
+  while a recording is being made.
+- **`compile` isn't supported on Windows yet.** It rejects with `UNSUPPORTED` there.
+- **Nothing is downloaded or chosen for you.** Voice models come from [Models](/capabilities/models/) and your app's
+  catalog. Each voice carries its own licence, separate from the GPL-3.0 opt-in; check it before listing a voice.
+
+### GPL-3.0 opt-in
+
+Text to speech is built into your app only when its own `package.json` says so:
+
+```json title="package.json"
+"chain": { "gpl": true }
+```
+
+The voices turn text into sounds with espeak-ng, a library licensed under GPL-3.0-or-later. With this setting, that
+library is built into your app, and **your app becomes a combined work with GPL-3.0 code**. If you distribute the
+app, that means:
+
+- **Your app's source goes with it.** You offer the complete corresponding source of the whole app, under GPL-3.0,
+  to everyone you give the app to. That includes your own code, not only the library.
+- **Every licence notice stays.** Keep the GPL-3.0 text and the notices of the libraries in the app, in its about
+  box or a licence file.
+- **The rest of your code must be compatible.** Anything else you build in has to be under terms that allow release
+  under GPL-3.0. A closed-source or commercially licensed dependency usually isn't.
+- **It applies to distribution.** An app you only run yourself, or inside your own organisation, isn't being
+  distributed.
+
+Turn the setting on only if your app can be released under those terms. This page describes what Chain builds in; it
+isn't legal advice, so read the [licence](https://www.gnu.org/licenses/gpl-3.0.html) and ask a lawyer if a release
+depends on it.
+
+What the setting doesn't change:
+
+- **Without it, your app contains no GPL code.** Nothing can be spoken: every `desktop.tts` method except `cancel()`
+  rejects with `UNSUPPORTED`. Every other capability, including [Speech](/capabilities/speech/), is unaffected.
+- **Only your app's own `package.json` can turn it on.** A dependency can't.
+- **Voice models have their own licences.** The setting covers the library built into the app, not the voices your
+  users download. Some voices also contain espeak-ng's data files, which are GPL-3.0 too. Check each voice's model
+  card before listing it in your catalog.
+
+## Errors
+
+| Code               | When                                                                                                                                                                                                                                                                    |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UNSUPPORTED`      | Your app hasn't set `"chain": { "gpl": true }`, text to speech (or, for `compile`, its audio format) isn't supported on this OS yet, or the call ran outside a Chain app.                                                                                               |
+| `NOT_FOUND`        | The model, or a file or folder named in `config`, isn't installed. Install it with [Models](/capabilities/models/).                                                                                                                                                     |
+| `INVALID_ARGUMENT` | Empty text; for `compile`, no segments or a blank one (`message` names its index); a voice id the model doesn't have; a `speed` outside 0.25 to 4; a name in `config` that isn't a plain relative path; or a `setIdleUnload` time that isn't a whole number, 0 or more. |
+| `UNAVAILABLE`      | `compile` was called while another compile is running.                                                                                                                                                                                                                  |
+| `CANCELLED`        | `cancel()` stopped the `compile`.                                                                                                                                                                                                                                       |
+| `NATIVE_FAILURE`   | The model failed to load, usually because its files don't match `config.type`, or speaking failed.                                                                                                                                                                      |
+
+## Not included
+
+- **No streaming playback.** A file exists only when the call resolves.
+- **No SSML and no word timings.** `compile` times whole segments.
+- **No splitting text, choice of format, or mixing voices in `compile`.** One voice, AAC only.
+- **No resuming a cancelled compile.** It starts over.
+- **No voice cloning.**
+- **No choosing or downloading voices.** That's [Models](/capabilities/models/) and your app's catalog.

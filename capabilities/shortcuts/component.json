@@ -1,0 +1,16 @@
+{
+	"name": "shortcuts",
+	"description": "Undo, redo, save and select-all shortcuts delivered to the page as named actions, with text-field editing left alone. macOS replaces the default menu's Undo/Redo/Select All and adds Save; Windows and Linux listen for the keys.",
+	"status": "draft",
+	"contract": {
+		"semantic": "../../agent-docs/capabilities/shortcuts/CONTRACT.md",
+		"structural": "contract.ts"
+	},
+	"platforms": {
+		"macos": "experimental",
+		"windows": "not-started",
+		"linux": "not-started"
+	},
+	"consumers": ["chronos"],
+	"generalizable": true
+}

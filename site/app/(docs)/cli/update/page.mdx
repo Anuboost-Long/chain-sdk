@@ -24,8 +24,7 @@ the window larger:
 $ chain update
 Updating notes-app from chain-sdk...
 
-  update   .chain/native/src/lib.rs
-  update   .chain/native/tauri.conf.json
+  generate .chain/native: src/lib.rs, tauri.conf.json
   conflict src/pages/Home.tsx — resolve the <<<<<<< markers by hand
 
 3 file(s) updated.
@@ -61,4 +60,6 @@ template.
 - **Commit before you run it,** so `git diff` shows exactly what the update changed.
 - **An app with no `.chain/baseline/` yet** (created before `update` existed) is handled on its first run: `update`
   records your current files as the starting point and changes nothing. Merges work from the next run on.
-- **Old layouts are migrated.** An app that still has a `src-tauri/` folder is moved to `.chain/native/` first.
+- **Old layouts are migrated.** A native project in `released/`, `native/`, or `src-tauri/` is moved to `.chain/native/` first,
+  and its build cache to `.cached/`. A built app in `released/` moves to `release/`, its update feed to
+  `release-updates/`, and `.gitignore` follows. A flat `release/` moves into its architecture's folder.

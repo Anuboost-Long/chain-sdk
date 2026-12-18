@@ -50,9 +50,11 @@ chain-sdk/
 │           └── research/        per-platform native API research
 ├── packages/
 │   ├── sdk/                     Chain SDK (TypeScript, published as @chain/sdk)
-│   └── cli/                     `chain` CLI — `chain init <path>` scaffolds a Chain-consuming app
+│   └── cli/                     `chain` CLI — init/dev/build/update/inspect/... and the app templates
 ├── crates/
-│   └── core/                    Chain Core (Rust)
+│   ├── core/                    Chain Core (Rust; Swift bridges in swift/)
+│   └── tiberius/                Chain's fork of tiberius, used by sql-server
+├── site/                        public documentation site (Next.js)
 └── apps/
     └── playground/              minimal app used to exercise the SDK end-to-end
 ```
@@ -77,9 +79,12 @@ chain-sdk/
 3. `tests/` — behavioral contract, verifies every native implementation
    actually obeys 1 and 2.
 
-## Current milestone
+## Current state
 
-The only capability being built right now is `platform` —
-`desktop.platform.getInfo()` — to prove the full vertical slice works
-end to end. No other capability should be started until that slice is
-verified. See `agent-docs/capabilities/platform/AGENTS.md` for what's left to do.
+Every capability under `capabilities/` is wired through all the layers
+above and runs on macOS (Experimental). Windows and Linux are mostly not
+started, and every contract is still Draft.
+[`CAPABILITY_MATRIX.md`](CAPABILITY_MATRIX.md) is the per-capability,
+per-platform record — check it, not this file, for what exists. A new
+capability starts only from a real application request, following
+[`CAPABILITY_WORKFLOW.md`](CAPABILITY_WORKFLOW.md).

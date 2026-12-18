@@ -1,19 +1,20 @@
-//! Two native pieces for chain-core:
+//! Native pieces for chain-core, each only with the features that use it:
 //!
 //! - macOS: compiles swift/*.swift into one static library — the speech
 //!   capability's SpeechAnalyzer bridge (src/speech.rs), vision's
 //!   RecognizeDocumentsRequest bridge (src/vision.rs) and the audio
 //!   recorder's Core Audio capture (src/audio_recorder.rs) and the window
-//!   capability's drag regions (src/window.rs). Needs
+//!   capability's drag regions (src/window.rs), the pdf capability's
+//!   renderer (src/pdf.rs) and the share menu (src/share.rs). Needs
 //!   `swiftc`, which every Mac that can build a Tauri app already has
 //!   through the Xcode Command Line Tools.
-//! - Every desktop target: fetches sherpa-onnx's official **no-TTS** static
+//! - Every desktop target, with `speech` or `embeddings`: fetches sherpa-onnx's official **no-TTS** static
 //!   libraries (pinned version, SHA-256 checked) and links them — the
 //!   engine behind model-based transcription (src/sherpa/). No-TTS means
 //!   no espeak-ng (GPL-3); see agent-docs/capabilities/models/research/LICENSING.md.
 //!   Set CHAIN_SHERPA_ONNX_ARCHIVE_DIR to a folder holding the archive to
 //!   build offline.
-//! - Every target: compiles the vendored SpeexDSP 1.2.1 echo canceller
+//! - Every target, with `audio-recorder`: compiles the vendored SpeexDSP 1.2.1 echo canceller
 //!   (vendor/speexdsp, BSD-3) — the audio recorder's echo cancellation,
 //!   noise suppression and gain control (src/microphone_processor.rs). Only needs the C compiler a Tauri build
 //!   already uses.
@@ -35,13 +36,26 @@ fn main() {
     println!("cargo:rerun-if-changed=swift/ChainVision.swift");
     println!("cargo:rerun-if-changed=swift/ChainRecorder.swift");
     println!("cargo:rerun-if-changed=swift/ChainWindow.swift");
+    println!("cargo:rerun-if-changed=swift/ChainPdf.swift");
+    println!("cargo:rerun-if-changed=swift/ChainShare.swift");
+    println!("cargo:rerun-if-changed=swift/ChainAttention.swift");
+    println!("cargo:rerun-if-changed=swift/ChainBrowserView.swift");
     println!("cargo:rerun-if-env-changed=CHAIN_SHERPA_ONNX_ARCHIVE_DIR");
     println!("cargo::rustc-check-cfg=cfg(chain_no_sherpa)");
-    link_sherpa_onnx();
-    build_speexdsp();
+    // tts turns on speech, so these two are every sherpa-onnx user.
+    if feature("SPEECH") || feature("EMBEDDINGS") {
+        link_sherpa_onnx();
+    }
+    if feature("AUDIO_RECORDER") {
+        build_speexdsp();
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         build_swift_bridge();
     }
+}
+
+fn feature(name: &str) -> bool {
+    env::var_os(format!("CARGO_FEATURE_{name}")).is_some()
 }
 
 const SHERPA_ONNX_VERSION: &str = "1.13.8";
@@ -87,7 +101,7 @@ const SHERPA_ONNX_LIBS: &[&str] = &[
 fn link_sherpa_onnx() {
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    let tts = env::var_os("CARGO_FEATURE_TTS").is_some();
+    let tts = feature("TTS");
     let archives = if tts { SHERPA_ONNX_TTS_ARCHIVES } else { SHERPA_ONNX_ARCHIVES };
     let Some(&(_, _, variant, sha256)) = archives.iter().find(|(o, a, _, _)| *o == os && *a == arch) else {
         // No engine for this target: src/sherpa/ compiles to UNSUPPORTED stubs.
@@ -198,11 +212,28 @@ fn build_swift_bridge() {
     let target = format!("{arch}-apple-macos{SWIFT_MIN_MACOS}");
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let sdk = run("xcrun", &["--sdk", "macosx", "--show-sdk-path"]);
+    let mut sources = vec!["swift/ChainWindow.swift", "swift/ChainPdf.swift", "swift/ChainAttention.swift", "swift/ChainBrowserView.swift"];
+    let mut frameworks = vec!["Foundation", "CoreGraphics", "AppKit", "WebKit", "CoreText"];
+    if feature("SPEECH") {
+        sources.push("swift/ChainSpeech.swift");
+        frameworks.extend(["AVFoundation", "Speech"]);
+    }
+    if feature("VISION") {
+        sources.push("swift/ChainVision.swift");
+        frameworks.extend(["Vision", "ImageIO"]);
+    }
+    if feature("AUDIO_RECORDER") {
+        sources.push("swift/ChainRecorder.swift");
+        frameworks.extend(["AVFoundation", "CoreAudio"]);
+    }
+    if feature("SHARE") {
+        sources.push("swift/ChainShare.swift");
+    }
 
     let status = Command::new("swiftc")
         .args(["-emit-library", "-static", "-parse-as-library", "-O", "-swift-version", "5"])
         .args(["-module-name", "ChainSwift", "-target", &target, "-sdk", sdk.trim()])
-        .args(["swift/ChainSpeech.swift", "swift/ChainVision.swift", "swift/ChainRecorder.swift", "swift/ChainWindow.swift"])
+        .args(&sources)
         .arg("-o")
         .arg(out_dir.join("libChainSwift.a"))
         .status()
@@ -223,7 +254,9 @@ fn build_swift_bridge() {
     for path in info["paths"]["runtimeLibraryPaths"].as_array().into_iter().flatten() {
         println!("cargo:rustc-link-search=native={}", path.as_str().unwrap_or_default());
     }
-    for framework in ["Foundation", "AVFoundation", "Speech", "Vision", "ImageIO", "CoreGraphics", "CoreAudio", "AppKit"] {
+    frameworks.sort_unstable();
+    frameworks.dedup();
+    for framework in frameworks {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

@@ -2,13 +2,17 @@
 //! On-device only — audio never leaves the machine. macOS 26+ uses
 //! SpeechAnalyzer through the Swift bridge in swift/ChainSpeech.swift
 //! (built by build.rs); older macOS falls back to `SFSpeechRecognizer`
-//! with `requiresOnDeviceRecognition`, through objc2. Every other
-//! platform is `Unsupported` for now.
+//! with `requiresOnDeviceRecognition`, through objc2. Files AVFoundation
+//! can't open (WebM, Opus) reach either one as samples decoded by
+//! crate::sound. Every other platform is `Unsupported` for now.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
+
+#[cfg(target_os = "macos")]
+use crate::sound::Sound;
 
 #[derive(Debug)]
 pub enum SpeechError {
@@ -16,7 +20,11 @@ pub enum SpeechError {
     Unsupported(String),
     /// Another transcription is already running.
     Unavailable(String),
+    /// The file has no sound track.
+    NotFound(String),
     PermissionDenied(String),
+    /// A bad option, e.g. a time range that ends before it starts.
+    InvalidArgument(String),
     Cancelled,
     Other(String),
 }
@@ -29,11 +37,85 @@ pub struct Segment {
     pub text: String,
 }
 
+/// One recognized word with its time, in milliseconds from the start of the file.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WordTiming {
+    pub text: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// Which recognizer produced a transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum EngineUsed {
+    System,
+    Model {
+        #[serde(rename = "modelId")]
+        model_id: String,
+    },
+}
+
 #[derive(Debug, Serialize)]
 pub struct Transcript {
     pub text: String,
     pub segments: Vec<Segment>,
+    /// Only when `Options::words` asked for them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<WordTiming>>,
     pub locale: String,
+    pub engine: EngineUsed,
+}
+
+/// A part of the file, in milliseconds from its start.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeRange {
+    pub from_ms: u64,
+    pub to_ms: u64,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Options<'a> {
+    pub locale: Option<&'a str>,
+    pub words: bool,
+    pub range: Option<TimeRange>,
+}
+
+impl Options<'_> {
+    fn checked_range(&self) -> Result<Option<TimeRange>, SpeechError> {
+        match self.range {
+            Some(range) if range.from_ms >= range.to_ms => {
+                Err(SpeechError::InvalidArgument("the time range must end after it starts".to_string()))
+            }
+            range => Ok(range),
+        }
+    }
+}
+
+/// Moves every time in `transcript` later by `by_ms`: a range's times count
+/// from the start of the file, not from the start of the range.
+fn shift_times(transcript: &mut Transcript, by_ms: u64) {
+    for segment in &mut transcript.segments {
+        segment.start_ms += by_ms;
+        segment.end_ms += by_ms;
+    }
+    for word in transcript.words.iter_mut().flatten() {
+        word.start_ms += by_ms;
+        word.end_ms += by_ms;
+    }
+}
+
+fn word_timings(words: &[Word]) -> Vec<WordTiming> {
+    words
+        .iter()
+        .map(|w| WordTiming {
+            text: w.text.clone(),
+            start_ms: (w.start * 1000.0).round() as u64,
+            end_ms: (w.end * 1000.0).round() as u64,
+        })
+        .collect()
 }
 
 /// One recognized word (or punctuation-carrying token) with its timing, in seconds.
@@ -131,6 +213,7 @@ mod analyzer {
 
     type Progress = extern "C" fn(*mut c_void, f64);
     type Finish = extern "C" fn(*mut c_void, i32, *const c_char);
+    type Read = extern "C" fn(*mut c_void, *mut f32, isize) -> isize;
 
     extern "C" {
         fn chain_speech_analyzer_available() -> bool;
@@ -139,6 +222,15 @@ mod analyzer {
         fn chain_speech_analyzer_transcribe(
             path: *const c_char,
             locale: *const c_char,
+            context: *mut c_void,
+            on_progress: Progress,
+            on_finish: Finish,
+        );
+        fn chain_speech_analyzer_transcribe_samples(
+            sample_rate: f64,
+            locale: *const c_char,
+            reader: *mut c_void,
+            read: Read,
             context: *mut c_void,
             on_progress: Progress,
             on_finish: Finish,
@@ -194,6 +286,13 @@ mod analyzer {
         unsafe { chain_speech_analyzer_cancel() }
     }
 
+    /// A cancel() that landed before Swift registered its task.
+    fn cancel_if_requested() {
+        if CANCEL_REQUESTED.load(Ordering::SeqCst) {
+            cancel();
+        }
+    }
+
     pub fn locales() -> Result<Vec<String>, SpeechError> {
         let (status, payload) = call(|context| unsafe { chain_speech_analyzer_locales(context, forward_finish) }, |_| {});
         if status != STATUS_OK {
@@ -209,33 +308,101 @@ mod analyzer {
         locale: String,
     }
 
-    pub fn transcribe(audio: &Path, locale: Option<&str>, on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
-        let path = CString::new(audio.to_string_lossy().as_bytes()).map_err(|e| SpeechError::Other(e.to_string()))?;
-        let locale = locale.map(CString::new).transpose().map_err(|e| SpeechError::Other(e.to_string()))?;
-        let (status, payload) = call(
-            |context| unsafe {
-                chain_speech_analyzer_transcribe(
-                    path.as_ptr(),
-                    locale.as_ref().map_or(std::ptr::null(), |l| l.as_ptr()),
-                    context,
-                    forward_progress,
-                    forward_finish,
-                );
-                // A cancel() that landed before Swift registered its task.
-                if CANCEL_REQUESTED.load(Ordering::SeqCst) {
-                    chain_speech_analyzer_cancel();
+    /// What Swift pulls samples from: the decoded sound, plus the call's
+    /// event channel (`call`'s context) for reporting progress as it reads.
+    struct Reader {
+        sound: Sound,
+        pending: Vec<f32>,
+        events: *mut c_void,
+        reported: f64,
+        error: Option<SpeechError>,
+    }
+
+    extern "C" fn read_samples(reader: *mut c_void, out: *mut f32, capacity: isize) -> isize {
+        let reader = unsafe { &mut *(reader as *mut Reader) };
+        let out = unsafe { std::slice::from_raw_parts_mut(out, capacity.max(0) as usize) };
+        while reader.pending.len() < out.len() && !CANCEL_REQUESTED.load(Ordering::SeqCst) {
+            match reader.sound.next() {
+                Ok(Some(chunk)) => reader.pending.extend(chunk),
+                Ok(None) => break,
+                Err(e) => {
+                    reader.error = Some(e);
+                    return -1;
                 }
-            },
-            on_progress,
-        );
+            }
+        }
+        let count = reader.pending.len().min(out.len());
+        out[..count].copy_from_slice(&reader.pending[..count]);
+        reader.pending.drain(..count);
+        // Whole percents only, like the engine path.
+        let fraction = (reader.sound.progress() * 100.0).floor() / 100.0;
+        if fraction > reader.reported {
+            reader.reported = fraction;
+            forward_progress(reader.events, fraction.min(0.99));
+        }
+        count as isize
+    }
+
+    pub fn transcribe(input: Input, locale: Option<&str>, on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
+        let locale = locale.map(CString::new).transpose().map_err(|e| SpeechError::Other(e.to_string()))?;
+        let locale = locale.as_ref().map_or(std::ptr::null(), |l| l.as_ptr());
+        let mut reader = None;
+        let (status, payload) = match input {
+            Input::File(audio) => {
+                let path = CString::new(audio.to_string_lossy().as_bytes()).map_err(|e| SpeechError::Other(e.to_string()))?;
+                call(
+                    |context| unsafe {
+                        chain_speech_analyzer_transcribe(path.as_ptr(), locale, context, forward_progress, forward_finish);
+                        cancel_if_requested();
+                    },
+                    on_progress,
+                )
+            }
+            Input::Decoded(sound) => {
+                let rate = f64::from(sound.sample_rate);
+                let reader = reader.insert(Box::new(Reader {
+                    sound,
+                    pending: Vec::new(),
+                    events: std::ptr::null_mut(),
+                    reported: 0.0,
+                    error: None,
+                }));
+                call(
+                    |context| unsafe {
+                        reader.events = context;
+                        let reader: *mut Reader = &mut **reader;
+                        chain_speech_analyzer_transcribe_samples(
+                            rate,
+                            locale,
+                            reader.cast(),
+                            read_samples,
+                            context,
+                            forward_progress,
+                            forward_finish,
+                        );
+                        cancel_if_requested();
+                    },
+                    on_progress,
+                )
+            }
+        };
         if CANCEL_REQUESTED.load(Ordering::SeqCst) {
             return Err(SpeechError::Cancelled);
+        }
+        if let Some(error) = reader.and_then(|r| r.error) {
+            return Err(error);
         }
         if status != STATUS_OK {
             return Err(to_error(status, payload));
         }
         let recognized: Recognized = serde_json::from_str(&payload).map_err(|e| SpeechError::Other(e.to_string()))?;
-        Ok(Transcript { text: recognized.text, segments: group_words(&recognized.words), locale: recognized.locale })
+        Ok(Transcript {
+            text: recognized.text,
+            segments: group_words(&recognized.words),
+            words: Some(word_timings(&recognized.words)),
+            locale: recognized.locale,
+            engine: EngineUsed::System,
+        })
     }
 
 }
@@ -250,11 +417,12 @@ mod legacy {
     use block2::RcBlock;
     use objc2::rc::{autoreleasepool, Retained};
     use objc2::{AllocAnyThread, Message};
-    use objc2_avf_audio::AVAudioFile;
+    use objc2_avf_audio::{AVAudioFile, AVAudioFormat, AVAudioPCMBuffer};
     use objc2_foundation::{NSError, NSLocale, NSOperationQueue, NSString, NSURL};
     use objc2_speech::{
-        SFSpeechRecognitionResult, SFSpeechRecognitionTask, SFSpeechRecognizer,
-        SFSpeechRecognizerAuthorizationStatus, SFSpeechURLRecognitionRequest,
+        SFSpeechAudioBufferRecognitionRequest, SFSpeechRecognitionRequest, SFSpeechRecognitionResult,
+        SFSpeechRecognitionTask, SFSpeechRecognizer, SFSpeechRecognizerAuthorizationStatus,
+        SFSpeechURLRecognitionRequest,
     };
 
     use super::*;
@@ -350,11 +518,51 @@ mod legacy {
         }
     }
 
-    pub fn transcribe(
-        audio: &Path,
-        locale: Option<&str>,
-        mut on_progress: impl FnMut(f64),
-    ) -> Result<Transcript, SpeechError> {
+    /// The request and the audio's length in seconds.
+    fn file_request(audio: &Path) -> Result<(Retained<SFSpeechRecognitionRequest>, f64), SpeechError> {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&audio.to_string_lossy()));
+        let file = unsafe { AVAudioFile::initForReading_error(AVAudioFile::alloc(), &url) }
+            .map_err(|e| SpeechError::Other(format!("couldn't read the audio: {}", e.localizedDescription())))?;
+        let duration = unsafe { file.length() as f64 / file.processingFormat().sampleRate() };
+        let request = unsafe { SFSpeechURLRecognitionRequest::initWithURL(SFSpeechURLRecognitionRequest::alloc(), &url) };
+        Ok((Retained::into_super(request), duration))
+    }
+
+    /// Appends the whole decoded sound up front, in one-second buffers; the
+    /// recognizer queues what it hasn't read yet.
+    fn decoded_request(mut sound: Sound) -> Result<(Retained<SFSpeechRecognitionRequest>, f64), SpeechError> {
+        let rate = sound.sample_rate;
+        let format = unsafe { AVAudioFormat::initStandardFormatWithSampleRate_channels(AVAudioFormat::alloc(), f64::from(rate), 1) }
+            .ok_or_else(|| SpeechError::Other(format!("can't recognize audio at {rate} Hz")))?;
+        let request = unsafe { SFSpeechAudioBufferRecognitionRequest::init(SFSpeechAudioBufferRecognitionRequest::alloc()) };
+        let append = |samples: &[f32]| -> Result<(), SpeechError> {
+            let buffer = unsafe { AVAudioPCMBuffer::initWithPCMFormat_frameCapacity(AVAudioPCMBuffer::alloc(), &format, samples.len() as u32) }
+                .ok_or_else(|| SpeechError::Other("couldn't allocate an audio buffer".to_string()))?;
+            unsafe {
+                std::ptr::copy_nonoverlapping(samples.as_ptr(), (*buffer.floatChannelData()).as_ptr(), samples.len());
+                buffer.setFrameLength(samples.len() as u32);
+                request.appendAudioPCMBuffer(&buffer);
+            }
+            Ok(())
+        };
+        let mut pending = Vec::new();
+        let mut frames = 0;
+        while let Some(chunk) = sound.next()? {
+            frames += chunk.len();
+            pending.extend(chunk);
+            if pending.len() >= rate as usize {
+                append(&pending)?;
+                pending.clear();
+            }
+        }
+        if !pending.is_empty() {
+            append(&pending)?;
+        }
+        unsafe { request.endAudio() };
+        Ok((Retained::into_super(request), frames as f64 / f64::from(rate)))
+    }
+
+    pub fn transcribe(input: Input, locale: Option<&str>, mut on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
         authorize()?;
         autoreleasepool(|_| {
             let recognizer = recognizer_for(locale)?;
@@ -363,12 +571,10 @@ mod legacy {
             // app's event loop owns).
             unsafe { recognizer.setQueue(&NSOperationQueue::new()) };
 
-            let url = NSURL::fileURLWithPath(&NSString::from_str(&audio.to_string_lossy()));
-            let file = unsafe { AVAudioFile::initForReading_error(AVAudioFile::alloc(), &url) }
-                .map_err(|e| SpeechError::Other(format!("couldn't read the audio: {}", e.localizedDescription())))?;
-            let duration = unsafe { file.length() as f64 / file.processingFormat().sampleRate() };
-
-            let request = unsafe { SFSpeechURLRecognitionRequest::initWithURL(SFSpeechURLRecognitionRequest::alloc(), &url) };
+            let (request, duration) = match input {
+                Input::File(audio) => file_request(audio)?,
+                Input::Decoded(sound) => decoded_request(sound)?,
+            };
             unsafe {
                 request.setRequiresOnDeviceRecognition(true);
                 request.setAddsPunctuation(true);
@@ -412,12 +618,18 @@ mod legacy {
             match outcome {
                 Ok((words, text)) => {
                     on_progress(1.0);
-                    Ok(Transcript { text, segments: group_words(&words), locale: tag })
+                    Ok(Transcript {
+                        text,
+                        segments: group_words(&words),
+                        words: Some(word_timings(&words)),
+                        locale: tag,
+                        engine: EngineUsed::System,
+                    })
                 }
                 // Audio with no speech ends in an error, not an empty result.
                 Err(message) if message.contains("No speech detected") => {
                     on_progress(1.0);
-                    Ok(Transcript { text: String::new(), segments: Vec::new(), locale: tag })
+                    Ok(Transcript { text: String::new(), segments: Vec::new(), words: Some(Vec::new()), locale: tag, engine: EngineUsed::System })
                 }
                 Err(message) if message.contains("Dictation are disabled") => Err(SpeechError::PermissionDenied(
                     "on-device speech recognition needs Dictation — turn it on in System Settings → Keyboard → Dictation"
@@ -429,14 +641,52 @@ mod legacy {
     }
 }
 
+/// What the OS engine reads: a file AVFoundation opens itself, or sound
+/// decoded by crate::sound when it can't (WebM, Opus) — or when the file
+/// has no sound track, which `Sound::open` rejects as `NotFound`.
 #[cfg(target_os = "macos")]
-pub fn transcribe(audio: &Path, locale: Option<&str>, on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
-    let _running = RunningGuard::acquire()?;
-    if analyzer::available() {
-        analyzer::transcribe(audio, locale, on_progress)
-    } else {
-        legacy::transcribe(audio, locale, on_progress)
+enum Input<'a> {
+    File(&'a Path),
+    Decoded(Sound),
+}
+
+#[cfg(target_os = "macos")]
+impl<'a> Input<'a> {
+    fn of(audio: &'a Path, range: Option<TimeRange>) -> Result<Self, SpeechError> {
+        use objc2::AllocAnyThread;
+        use objc2_avf_audio::AVAudioFile;
+        use objc2_foundation::{NSString, NSURL};
+
+        if let Some(range) = range {
+            let mut sound = Sound::open(audio)?;
+            sound.window(range.from_ms, range.to_ms);
+            return Ok(Input::Decoded(sound));
+        }
+        let readable = objc2::rc::autoreleasepool(|_| {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&audio.to_string_lossy()));
+            unsafe { AVAudioFile::initForReading_error(AVAudioFile::alloc(), &url) }.is_ok_and(|file| unsafe { file.length() } > 0)
+        });
+        Ok(if readable { Input::File(audio) } else { Input::Decoded(Sound::open(audio)?) })
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn transcribe(audio: &Path, options: &Options, on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
+    let range = options.checked_range()?;
+    let _running = RunningGuard::acquire()?;
+    let input = Input::of(audio, range)?;
+    let mut transcript = if analyzer::available() {
+        analyzer::transcribe(input, options.locale, on_progress)?
+    } else {
+        legacy::transcribe(input, options.locale, on_progress)?
+    };
+    if let Some(range) = range {
+        shift_times(&mut transcript, range.from_ms);
+    }
+    if !options.words {
+        transcript.words = None;
+    }
+    Ok(transcript)
 }
 
 #[cfg(target_os = "macos")]
@@ -459,7 +709,8 @@ pub fn locales() -> Result<Vec<String>, SpeechError> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn transcribe(_audio: &Path, _locale: Option<&str>, _on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
+pub fn transcribe(_audio: &Path, options: &Options, _on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
+    options.checked_range()?;
     let _running = RunningGuard::acquire()?;
     Err(SpeechError::Unsupported(
         "this platform has no built-in speech engine — install a speech model and pass it as `engine`".to_string(),
@@ -476,11 +727,21 @@ pub fn cancel() {
 pub fn transcribe_with_engine(
     audio: &Path,
     engine: &crate::sherpa::Engine,
-    locale: Option<&str>,
+    options: &Options,
     on_progress: impl FnMut(f64),
 ) -> Result<Transcript, SpeechError> {
+    let range = options.checked_range()?;
+    if options.words {
+        return Err(SpeechError::Unsupported("installed speech models don't report word times yet".to_string()));
+    }
     let _running = RunningGuard::acquire()?;
-    crate::sherpa::transcribe(audio, engine, locale, &|| CANCEL_REQUESTED.load(Ordering::SeqCst), on_progress)
+    let mut transcript =
+        crate::sherpa::transcribe(audio, engine, options.locale, range, &|| CANCEL_REQUESTED.load(Ordering::SeqCst), on_progress)?;
+    if let Some(range) = range {
+        shift_times(&mut transcript, range.from_ms);
+    }
+    transcript.engine = EngineUsed::Model { model_id: engine.model_id.clone() };
+    Ok(transcript)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -527,9 +788,150 @@ mod tests {
     }
 
     #[test]
+    fn a_range_must_end_after_it_starts() {
+        let options = |from_ms, to_ms| Options { range: Some(TimeRange { from_ms, to_ms }), ..Options::default() };
+        assert!(options(1000, 2000).checked_range().unwrap().is_some());
+        assert!(matches!(options(2000, 2000).checked_range(), Err(SpeechError::InvalidArgument(_))));
+        assert!(matches!(options(3000, 2000).checked_range(), Err(SpeechError::InvalidArgument(_))));
+        assert!(Options::default().checked_range().unwrap().is_none());
+    }
+
+    #[test]
+    fn shifting_moves_segments_and_words_from_the_start_of_the_file() {
+        let words = vec![word("hello", 0.5, 0.9), word("there", 1.0, 1.4)];
+        let mut transcript = Transcript {
+            text: "hello there".to_string(),
+            segments: group_words(&words),
+            words: Some(word_timings(&words)),
+            locale: "en-US".to_string(),
+            engine: EngineUsed::System,
+        };
+        shift_times(&mut transcript, 60_000);
+        assert_eq!((transcript.segments[0].start_ms, transcript.segments[0].end_ms), (60_500, 61_400));
+        let timed = transcript.words.unwrap();
+        assert_eq!((timed[1].start_ms, timed[1].end_ms), (61_000, 61_400));
+    }
+
+    #[test]
+    fn a_transcript_reports_its_engine_and_leaves_out_words_nobody_asked_for() {
+        let transcript = |engine, words| Transcript {
+            text: String::new(),
+            segments: Vec::new(),
+            words,
+            locale: "en-US".to_string(),
+            engine,
+        };
+        let system = serde_json::to_value(transcript(EngineUsed::System, None)).unwrap();
+        assert_eq!(system["engine"], serde_json::json!({ "kind": "system" }));
+        assert!(system.get("words").is_none());
+        let model = serde_json::to_value(transcript(
+            EngineUsed::Model { model_id: "whisper-base".to_string() },
+            Some(vec![WordTiming { text: "a".to_string(), start_ms: 1, end_ms: 2 }]),
+        ))
+        .unwrap();
+        assert_eq!(model["engine"], serde_json::json!({ "kind": "model", "modelId": "whisper-base" }));
+        assert_eq!(model["words"][0], serde_json::json!({ "text": "a", "startMs": 1, "endMs": 2 }));
+    }
+
+    #[test]
     fn converts_locale_identifiers() {
         assert_eq!(to_bcp47("en_US"), "en-US");
         assert_eq!(to_locale_identifier("zh-Hans-CN"), "zh_Hans_CN");
+    }
+
+    /// Every speaking fixture says this one sentence.
+    const SENTENCE: &str = "photosynthesis turns light into sugar inside the leaf";
+    const SPOKEN: [&str; 8] =
+        ["lecture.mp4", "lecture.mov", "lecture.m4v", "lecture.webm", "lecture.mkv", "recorded.webm", "note.opus", "note.ogg"];
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/speech").join(name)
+    }
+
+    /// Transcribes every fixture, checking the sentence, timestamps and progress.
+    fn transcribes_every_container(engine: &str, transcribe: impl Fn(&Path, &mut dyn FnMut(f64)) -> Result<Transcript, SpeechError>) {
+        for name in SPOKEN {
+            let mut fractions = Vec::new();
+            let transcript = transcribe(&fixture(name), &mut |f| fractions.push(f)).unwrap_or_else(|e| panic!("{engine} {name}: {e:?}"));
+            let heard: String = transcript.text.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect();
+            for word in SENTENCE.split(' ') {
+                assert!(heard.contains(word), "{engine} {name}: \"{}\" lacks \"{word}\"", transcript.text);
+            }
+            let (first, last) = (transcript.segments.first().unwrap(), transcript.segments.last().unwrap());
+            assert!(first.start_ms < 1000 && (2500..3700).contains(&last.end_ms), "{engine} {name}: {:?}", transcript.segments);
+            assert_eq!(fractions.last(), Some(&1.0), "{engine} {name}: progress {fractions:?}");
+            assert!(fractions.windows(2).all(|w| w[0] <= w[1]), "{engine} {name}: progress {fractions:?}");
+        }
+    }
+
+    /// The OS engine, only when CHAIN_TEST_SYSTEM_SPEECH is set (it may
+    /// download the en-US model; macOS only). Run with `--test-threads=1`:
+    /// the engine takes one transcription at a time.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_engine_transcribes_video_and_opus() {
+        if std::env::var_os("CHAIN_TEST_SYSTEM_SPEECH").is_none() {
+            eprintln!("skipped: set CHAIN_TEST_SYSTEM_SPEECH to run against the OS engine");
+            return;
+        }
+        let options = Options { locale: Some("en-US"), ..Options::default() };
+        transcribes_every_container("system", |path, progress| transcribe(path, &options, progress));
+        assert!(matches!(transcribe(&fixture("silent.mp4"), &options, |_| {}), Err(SpeechError::NotFound(_))));
+    }
+
+    /// Words and a time range on the OS engine, same switch as above. The
+    /// fixture says the sentence in about the first 3.3 s; asking for
+    /// 1.0-3.3 s must give times from the start of the file, not the range.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_engine_gives_word_times_and_honours_a_range() {
+        if std::env::var_os("CHAIN_TEST_SYSTEM_SPEECH").is_none() {
+            eprintln!("skipped: set CHAIN_TEST_SYSTEM_SPEECH to run against the OS engine");
+            return;
+        }
+        let whole = Options { locale: Some("en-US"), words: true, ..Options::default() };
+        let all = transcribe(&fixture("lecture.mp4"), &whole, |_| {}).unwrap();
+        assert_eq!(all.engine, EngineUsed::System);
+        assert!(all.words.as_ref().is_some_and(|w| w.len() >= 6), "{:?}", all.words);
+
+        let part = Options { range: Some(TimeRange { from_ms: 1000, to_ms: 3300 }), ..whole };
+        let later = transcribe(&fixture("lecture.mp4"), &part, |_| {}).unwrap();
+        let words = later.words.unwrap();
+        assert!(!words.is_empty() && words.len() < all.words.unwrap().len());
+        assert!(words.iter().all(|w| w.start_ms >= 900 && w.end_ms <= 3700), "{words:?}");
+        assert!(later.segments[0].start_ms >= 900, "{:?}", later.segments);
+
+        let without = Options { words: false, ..whole };
+        assert!(transcribe(&fixture("lecture.mp4"), &without, |_| {}).unwrap().words.is_none());
+    }
+
+    /// Whisper base through sherpa-onnx, only when CHAIN_TEST_SPEECH_MODELS
+    /// names a models folder holding whisper-base/ and silero-vad/ (as an
+    /// app's desktop.models folder does).
+    #[cfg(not(chain_no_sherpa))]
+    #[test]
+    fn model_engine_transcribes_video_and_opus() {
+        let Some(dir) = std::env::var_os("CHAIN_TEST_SPEECH_MODELS").map(std::path::PathBuf::from) else {
+            eprintln!("skipped: set CHAIN_TEST_SPEECH_MODELS to run against real models");
+            return;
+        };
+        let whisper = |file: &str| dir.join("whisper-base").join(file).to_string_lossy().into_owned();
+        let engine = crate::sherpa::Engine {
+            asr: crate::sherpa::AsrModelConfig::Whisper {
+                encoder: whisper("base-encoder.int8.onnx"),
+                decoder: whisper("base-decoder.int8.onnx"),
+                tokens: whisper("base-tokens.txt"),
+                language: None,
+            },
+            vad_model: dir.join("silero-vad/silero_vad.onnx"),
+            model_id: "whisper-base".to_string(),
+        };
+        let options = Options { locale: Some("en-US"), ..Options::default() };
+        transcribes_every_container("whisper", |path, progress| transcribe_with_engine(path, &engine, &options, progress));
+        assert!(matches!(
+            transcribe_with_engine(&fixture("silent.mp4"), &engine, &Options::default(), |_| {}),
+            Err(SpeechError::NotFound(_))
+        ));
     }
 
     #[test]

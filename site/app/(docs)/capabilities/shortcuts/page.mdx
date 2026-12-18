@@ -1,0 +1,91 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Shortcuts',
+	description:
+		'desktop.shortcuts: handle the undo, redo, save and select-all shortcuts in your own app.'
+};
+
+# Shortcuts
+
+<div className="lead">
+	Take over the standard undo, redo, save and select-all shortcuts, so they act on your app's own
+	content. Editing inside a text field keeps working the way users expect.
+</div>
+
+<PlatformSupport name="shortcuts" />
+
+## Example
+
+Declare the shortcuts your app handles in `package.json`:
+
+```json title="package.json"
+{
+	"chain": {
+		"shortcuts": ["undo", "redo", "save", "selectAll"]
+	}
+}
+```
+
+Then subscribe where the content lives. Each `on()` returns a function that stops listening:
+
+```tsx title="src/components/Timeline.tsx"
+import { desktop } from '@chain/sdk';
+import { useEffect } from 'react';
+
+export function Timeline({ timeline }: Readonly<{ timeline: TimelineStore }>) {
+	useEffect(() => {
+		const unsubscribe = [
+			desktop.shortcuts.on('undo', () => timeline.undo()),
+			desktop.shortcuts.on('redo', () => timeline.redo()),
+			desktop.shortcuts.on('save', () => void timeline.save()),
+			desktop.shortcuts.on('selectAll', () => timeline.selectEveryClip())
+		];
+		return () => unsubscribe.forEach((stop) => stop());
+	}, [timeline]);
+
+	return <ClipList clips={timeline.clips} />;
+}
+```
+
+## API
+
+<ContractSource name="shortcuts" />
+
+### `on(action, handler)`
+
+Calls `handler` when the user presses the shortcut for `action`. It returns the unsubscribe function right away, with
+no promise to await.
+
+| Action      | macOS | Windows and Linux      |
+| ----------- | ----- | ---------------------- |
+| `undo`      | ⌘Z    | Ctrl+Z                 |
+| `redo`      | ⇧⌘Z   | Ctrl+Shift+Z or Ctrl+Y |
+| `save`      | ⌘S    | Ctrl+S                 |
+| `selectAll` | ⌘A    | Ctrl+A                 |
+
+Several handlers can subscribe to one action. All of them are called.
+
+## Behavior
+
+- **Declare what you handle.** List the actions under `"chain": { "shortcuts": [...] }` in `package.json`. On macOS an
+  action that isn't declared keeps its normal behavior and never reaches your page, so your handler isn't called.
+- **Text fields are left alone.** While focus is in an input, a textarea or an editable element, undo and redo edit
+  that field, select all selects its text, and your handler is not called.
+- **Save always reaches you.** `save` calls your handler wherever the focus is.
+- **Select all without declaring it.** On macOS the standard Select All highlights all the text on the page. Declare
+  `selectAll` to decide what it means in your app, such as selecting every item in a list.
+- **Cut, copy and paste are never touched.**
+- **On Windows and Linux the declaration isn't needed.** The keys reach the page, and the browser's own behavior for
+  a key (such as Ctrl+S offering to save the page) is suppressed only when one of your handlers is called.
+
+## Errors
+
+`on()` doesn't reject, and the contract defines no error codes for it. Subscribing to an action you haven't declared
+isn't an error: on macOS the handler is simply never called.
+
+## Not included
+
+- **No other shortcuts.** Only undo, redo, save and select all.
+- **No custom key combinations.** Each action has the platform's standard keys.
+- **No cut, copy or paste handling.**
