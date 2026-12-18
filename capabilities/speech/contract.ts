@@ -48,6 +48,11 @@ export interface TranscribeOptions {
 	words?: boolean;
 	/** Transcribe only this part. Times in the result still count from the start of the file. */
 	range?: TimeRange;
+	/**
+	 * Words and phrases to favour, such as product and project names. At most 100, each 1 to 100 characters
+	 * (`INVALID_ARGUMENT`). A recognizer that can't use them ignores them: see `Transcript.vocabularyApplied`.
+	 */
+	vocabulary?: string[];
 }
 
 /** Where the sound is: a `desktop.files` reference (a string), or a file under a `desktop.folders` grant. */
@@ -76,6 +81,8 @@ export interface Transcript {
 	/** The BCP-47 locale actually used. */
 	locale: string;
 	engine: TranscriptEngine;
+	/** Present when `vocabulary` gave words: `true` if the recognizer favoured them, `false` if it ignored them. */
+	vocabularyApplied?: boolean;
 }
 
 export interface SpeechApi {

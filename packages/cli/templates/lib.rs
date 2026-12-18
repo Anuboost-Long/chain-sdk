@@ -1906,6 +1906,7 @@ async fn speech_transcribe(
     locale: Option<String>,
     words: Option<bool>,
     range: Option<chain_core::speech::TimeRange>,
+    vocabulary: Option<Vec<String>>,
     engine: Option<SpeechEngine>,
 ) -> Result<chain_core::speech::Transcript, String> {
     let path = match (reference, path) {
@@ -1926,7 +1927,12 @@ async fn speech_transcribe(
         let progress = |fraction| {
             let _ = app.emit("chain://speech-progress", SpeechProgressPayload { id: id.clone(), fraction });
         };
-        let options = chain_core::speech::Options { locale: locale.as_deref(), words: words.unwrap_or(false), range };
+        let options = chain_core::speech::Options {
+            locale: locale.as_deref(),
+            words: words.unwrap_or(false),
+            range,
+            vocabulary: vocabulary.as_deref().unwrap_or_default(),
+        };
         match &engine {
             Some(engine) => chain_core::speech::transcribe_with_engine(path, engine, &options, progress),
             None => chain_core::speech::transcribe(path, &options, progress),

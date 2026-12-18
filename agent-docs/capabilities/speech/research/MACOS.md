@@ -62,3 +62,51 @@ Audio made with `say` (AAC .m4a): an 11.6 s three-sentence lecture and a
   (request 18) transcribed.
 - Legacy path (before switching): TCC prompt for speech recognition, then
   "Siri and Dictation are disabled" on this Mac.
+
+## Vocabulary hints (request 35) — measured on macOS 27.0.1, 18 Dec 2026
+
+`AnalysisContext.contextualStrings[.general]`, set with
+`SpeechAnalyzer.setContext`, is the only biasing input short of training a
+custom language model. Measured with a standalone Swift probe on `say`
+audio of "Open Mneme and ask Kwyjibo to sync the Zorblatt board with
+Anuboost, then tell Quixel Nyx it is done." and those five names as the
+list:
+
+| Module                 | No list                                                   | With the list                      |
+| ---------------------- | --------------------------------------------------------- | ---------------------------------- |
+| `SpeechTranscriber`    | "name me … Kwajibo … Zorblood … Anu Boost … Quixal Nixit" | **identical: the list is ignored** |
+| `DictationTranscriber` | "Nemi … Quavo … sword board … and boost … Quixil Nix"     | all five names exact               |
+
+So a vocabulary switches the run to `DictationTranscriber` (same
+`SpeechAnalyzer`, same feed, same `audioTimeRange` runs). What that costs:
+
+- **Text style.** `transcriptionOptions: [.punctuation]` gives some
+  question marks and full stops but far fewer than SpeechTranscriber, no
+  commas in the samples, and "twelve percent" comes back "12%".
+- **General accuracy is lower.** Without a list it heard "Kodex" and
+  "classified chain" where SpeechTranscriber got "Codex" and "Lazify
+  Chain" right (clear `say` audio; a real voice may differ either way).
+- **Sound quality matters more.** The same sentence as 32 kbit/s AAC came
+  back as "Open Mneme and ask Kwyjibo to the Zorblatt" (cut short, every
+  run); at 48 kbit/s complete with one name wrong, at 64 kbit/s exact.
+  SpeechTranscriber read the 32 kbit/s file in full.
+- **Biasing is a hint.** In a 212 s file repeating the names 14 times,
+  "Zorblatt" was sometimes "sword" or "Zola"; the others held.
+- Long form works: 212 s in 5.6 s, 6 results, 596 timed runs, times
+  continuous to the end.
+- No permission prompt, and it ran with Siri & Dictation off (the same
+  Mac where `SFSpeechRecognizer` refuses).
+- Locales: 54 for DictationTranscriber, 45 for SpeechTranscriber; 14
+  SpeechTranscriber locales (the `-IN` ones other than `en-IN`/`hi-IN`)
+  have no DictationTranscriber, so they fall back with the list ignored.
+
+Not tried: `ContentHint.customizedLanguage` (a trained
+`SFSpeechLanguageModel`, needs a build step and a file per vocabulary), a
+real human voice, and a first-time download of the dictation model (it
+was already installed here). Before macOS 26 the list goes to
+`SFSpeechRecognitionRequest.contextualStrings`: compiled, not run.
+
+sherpa-onnx hotwords exist only for transducer models decoded with
+`modified_beam_search` (plus a BPE vocabulary file for some); Whisper,
+SenseVoice, Moonshine, Paraformer and NeMo CTC have none. Chain decodes
+with `greedy_search`, so installed models ignore the list for now.

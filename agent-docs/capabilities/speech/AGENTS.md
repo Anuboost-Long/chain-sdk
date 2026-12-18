@@ -82,3 +82,23 @@ for Phase 17.
       path, a model engine with a `range`, a 16 kHz WAV in `appFolder("temp")`,
       the pre-macOS-26 path with a range.
 - [ ] Word times for installed models, if sherpa-onnx gains them.
+
+## Lazify request 35 (vocabulary hints)
+
+- `vocabulary` on `transcribe`, `vocabularyApplied` in the result. Checked
+  in `Options::checked_vocabulary` (100 phrases, 100 characters each).
+- **macOS 26: a list switches SpeechTranscriber to DictationTranscriber.**
+  SpeechTranscriber ignores `contextualStrings` (measured, research/MACOS.md);
+  don't "simplify" this back to one transcriber. The list crosses to Swift
+  as a JSON string. Both transcribers share `collect` in ChainSpeech.swift.
+- Installed models report `vocabularyApplied: false`. Transducer hotwords
+  would need `modified_beam_search`; not built, nobody asked.
+- [x] macOS 27.0.1, OS engine, `cargo test` with CHAIN_TEST_SYSTEM_SPEECH
+      (`system_engine_favours_a_vocabulary`, fixture `names.m4a`): none of
+      five invented names without the list, at least four with it, on both
+      the file path and the decoded path (a `range`), with word times.
+- [ ] Not verified: a real voice, the pre-26 `contextualStrings` path, a
+      first download of the dictation model, a locale only
+      SpeechTranscriber has, lazify-chain itself.
+- [ ] `listen()` (request 32, draft) should take the same `vocabulary`
+      when it is built; Lazify's assistant is the app that needs both.

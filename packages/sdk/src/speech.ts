@@ -64,6 +64,7 @@ export const speech: SpeechApi = {
 				locale: options?.locale,
 				words: options?.words,
 				range: options?.range,
+				vocabulary: options?.vocabulary,
 				engine: options?.engine
 			});
 		} finally {

@@ -67,6 +67,7 @@ public func chainSpeechAnalyzerLocales(_ context: UnsafeMutableRawPointer?, _ on
 public func chainSpeechAnalyzerTranscribe(
     _ path: UnsafePointer<CChar>,
     _ localeTag: UnsafePointer<CChar>?,
+    _ vocabularyJson: UnsafePointer<CChar>?,
     _ context: UnsafeMutableRawPointer?,
     _ onProgress: ChainSpeechProgress,
     _ onFinish: ChainSpeechFinish
@@ -75,10 +76,11 @@ public func chainSpeechAnalyzerTranscribe(
     if #available(macOS 26, *) {
         let url = URL(fileURLWithPath: String(cString: path))
         let requested = localeTag.map { String(cString: $0) }
+        let vocabulary = phrases(vocabularyJson)
         run(context, onFinish) {
             let file = try AVAudioFile(forReading: url)
             let duration = Double(file.length) / file.processingFormat.sampleRate
-            return try await transcribe(requested: requested, duration: duration, progress: { onProgress(context, $0) }) { analyzer, _ in
+            return try await transcribe(requested: requested, vocabulary: vocabulary, duration: duration, progress: { onProgress(context, $0) }) { analyzer, _ in
                 try await analyzer.analyzeSequence(from: file)
             }
         }
@@ -96,6 +98,7 @@ public func chainSpeechAnalyzerTranscribe(
 public func chainSpeechAnalyzerTranscribeSamples(
     _ sampleRate: Double,
     _ localeTag: UnsafePointer<CChar>?,
+    _ vocabularyJson: UnsafePointer<CChar>?,
     _ reader: UnsafeMutableRawPointer?,
     _ read: ChainSpeechRead,
     _ context: UnsafeMutableRawPointer?,
@@ -105,11 +108,12 @@ public func chainSpeechAnalyzerTranscribeSamples(
     #if compiler(>=6.2)
     if #available(macOS 26, *) {
         let requested = localeTag.map { String(cString: $0) }
+        let vocabulary = phrases(vocabularyJson)
         run(context, onFinish) {
             let samples = SampleSource(read: read, reader: reader, sampleRate: sampleRate)
             // Rust frees the reader once we finish, so no read may outlive this.
             defer { samples.close() }
-            return try await transcribe(requested: requested, duration: 0, progress: { onProgress(context, $0) }) { analyzer, transcriber in
+            return try await transcribe(requested: requested, vocabulary: vocabulary, duration: 0, progress: { onProgress(context, $0) }) { analyzer, transcriber in
                 let target = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
                 return try await analyzer.analyzeSequence(samples.stream(to: target))
             }
@@ -118,6 +122,11 @@ public func chainSpeechAnalyzerTranscribeSamples(
     }
     #endif
     finish(onFinish, context, statusUnsupported, "SpeechAnalyzer needs macOS 26")
+}
+
+private func phrases(_ json: UnsafePointer<CChar>?) -> [String] {
+    guard let json, let list = try? JSONSerialization.jsonObject(with: Data(String(cString: json).utf8)) as? [String] else { return [] }
+    return list
 }
 
 /// Runs one transcription as the cancellable `running` task.
@@ -216,48 +225,85 @@ private final class SampleSource: @unchecked Sendable {
     }
 }
 
-/// Sets up the locale's transcriber, feeds it through `analyze`, and
-/// collects words and text. `duration` (seconds, 0 when unknown) turns
-/// recognized-word times into progress.
+/// Words with times and each result's text, from either transcriber's results.
 @available(macOS 26, *)
-private func transcribe(
-    requested: String?,
+private func collect<Results: AsyncSequence & Sendable>(
+    _ results: Results,
     duration: Double,
     progress: @escaping (Double) -> Void,
-    analyze: @escaping (SpeechAnalyzer, SpeechTranscriber) async throws -> CMTime?
-) async throws -> (Int32, String) {
-    let wanted = requested.map { Locale(identifier: $0) } ?? Locale.current
-    guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) else {
-        let name = requested ?? wanted.identifier(.bcp47)
-        return (statusUnsupported, "no on-device speech model exists for \(name)")
-    }
-    let transcriber = SpeechTranscriber(
-        locale: locale,
-        transcriptionOptions: [],
-        reportingOptions: [],
-        attributeOptions: [.audioTimeRange]
-    )
-    // Downloads the locale's model the first time it's used.
-    if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-        try await request.downloadAndInstall()
-    }
-
-    let analyzer = SpeechAnalyzer(modules: [transcriber])
-
-    let collector = Task { () -> (words: [[String: Any]], text: [String]) in
+    text textOf: @escaping @Sendable (Results.Element) -> AttributedString
+) -> Task<(words: [[String: Any]], text: [String]), Error> {
+    Task {
         var words: [[String: Any]] = []
         var text: [String] = []
-        for try await result in transcriber.results {
-            text.append(String(result.text.characters).trimmingCharacters(in: .whitespaces))
-            for run in result.text.runs {
+        for try await result in results {
+            let attributed = textOf(result)
+            text.append(String(attributed.characters).trimmingCharacters(in: .whitespaces))
+            for run in attributed.runs {
                 guard let range = run.audioTimeRange else { continue }
-                let token = String(result.text[run.range].characters).trimmingCharacters(in: .whitespaces)
+                let token = String(attributed[run.range].characters).trimmingCharacters(in: .whitespaces)
                 if token.isEmpty { continue }
                 words.append(["text": token, "start": range.start.seconds, "end": range.end.seconds])
                 if duration > 0 { progress(min(range.end.seconds / duration, 0.99)) }
             }
         }
         return (words, text)
+    }
+}
+
+/// Sets up the locale's transcriber, feeds it through `analyze`, and
+/// collects words and text. `duration` (seconds, 0 when unknown) turns
+/// recognized-word times into progress.
+@available(macOS 26, *)
+private func transcribe(
+    requested: String?,
+    vocabulary: [String],
+    duration: Double,
+    progress: @escaping (Double) -> Void,
+    analyze: @escaping (SpeechAnalyzer, any SpeechModule) async throws -> CMTime?
+) async throws -> (Int32, String) {
+    let wanted = requested.map { Locale(identifier: $0) } ?? Locale.current
+    guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: wanted) else {
+        let name = requested ?? wanted.identifier(.bcp47)
+        return (statusUnsupported, "no on-device speech model exists for \(name)")
+    }
+    // SpeechTranscriber ignores contextual strings (measured, see
+    // research/MACOS.md); DictationTranscriber favours them, so a
+    // vocabulary switches to it where it has the locale.
+    let transcriber: any SpeechModule
+    let collector: Task<(words: [[String: Any]], text: [String]), Error>
+    var vocabularyApplied = false
+    if !vocabulary.isEmpty, let dictationLocale = await DictationTranscriber.supportedLocale(equivalentTo: locale) {
+        let dictation = DictationTranscriber(
+            locale: dictationLocale,
+            contentHints: [],
+            transcriptionOptions: [.punctuation],
+            reportingOptions: [],
+            attributeOptions: [.audioTimeRange]
+        )
+        transcriber = dictation
+        collector = collect(dictation.results, duration: duration, progress: progress) { $0.text }
+        vocabularyApplied = true
+    } else {
+        let speech = SpeechTranscriber(
+            locale: locale,
+            transcriptionOptions: [],
+            reportingOptions: [],
+            attributeOptions: [.audioTimeRange]
+        )
+        transcriber = speech
+        collector = collect(speech.results, duration: duration, progress: progress) { $0.text }
+    }
+    // Downloads the locale's model the first time it's used.
+    if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+        try await request.downloadAndInstall()
+    }
+
+    let analyzer = SpeechAnalyzer(modules: [transcriber])
+    if vocabularyApplied {
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = vocabulary
+        try await analyzer.setContext(context)
     }
 
     try await withTaskCancellationHandler {
@@ -274,6 +320,11 @@ private func transcribe(
     try Task.checkCancellation()
     progress(1)
     let text = collected.text.filter { !$0.isEmpty }.joined(separator: " ")
-    return (statusOk, json(["words": collected.words, "text": text, "locale": locale.identifier(.bcp47)]))
+    return (statusOk, json([
+        "words": collected.words,
+        "text": text,
+        "locale": locale.identifier(.bcp47),
+        "vocabularyApplied": vocabularyApplied,
+    ]))
 }
 #endif

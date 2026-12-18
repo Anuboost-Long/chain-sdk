@@ -121,6 +121,8 @@ Transcribes an audio file, or the first sound track of a video file, and resolve
   `words: true` together with `engine` rejects with `UNSUPPORTED`.
 - `range: { fromMs, toMs }` transcribes only that part of the file. `toMs` must be greater than `fromMs`; a `toMs`
   past the end of the file is fine.
+- `vocabulary` is a list of words and phrases to favour, such as product and project names. See
+  [Names the recognizer gets wrong](#names-the-recognizer-gets-wrong).
 
 `onProgress` is called with fractions from 0 to 1, ending with `1`. They're estimates and may jump. With a `range`,
 they cover the range.
@@ -136,6 +138,31 @@ The `Transcript` it resolves with:
 - `locale` is the locale actually used. Asking for `"en"` may come back as `"en-US"`.
 - `engine` says what produced the text: `{ kind: "system" }` for the OS recognizer, or `{ kind: "model", modelId }`
   for an installed model. Store it with a cached transcript to decide later whether to redo it.
+- `vocabularyApplied` is present only when you passed a `vocabulary`: `true` if the recognizer favoured it, `false`
+  if it ignored it.
+
+### Names the recognizer gets wrong
+
+A general recognizer hears the nearest common word, so "Claude" becomes "cloud". Pass the names you expect, written
+the way they should appear:
+
+```ts
+const heard = await desktop.speech.transcribe(reference, {
+	vocabulary: ['Claude', 'Codex', 'Lazify', 'lazify-chain']
+});
+
+if (heard.vocabularyApplied === false) {
+	// This recognizer can't take a list. Correct known mistakes yourself.
+}
+```
+
+- The list is a hint. The names become much more likely, not certain.
+- Up to 100 phrases, each 1 to 100 characters. More, or a blank one, rejects with `INVALID_ARGUMENT`.
+- The OS recognizer applies the list. An installed model ignores it and reports `vocabularyApplied: false`; it's
+  never an error.
+- **Pass it where names matter, not everywhere.** With a list, macOS uses a recognizer that can be steered. Its
+  text has fewer commas and full stops, writes numbers as digits, and it needs cleaner sound: a heavily compressed
+  recording can come back cut short. A spoken command is a good fit; an hour-long lecture usually isn't.
 
 ### `cancel()`
 
@@ -205,8 +232,8 @@ supports them declares the text shown in that prompt:
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `NOT_FOUND`         | The reference isn't a stored file, the `{ path }` file doesn't exist, the `engine`'s model or one of its files isn't installed, or the file has no sound track (`message` says so).                   |
 | `NOT_GRANTED`       | A `{ path }` outside every folder grant. Ask the user for the folder with [Folders](/capabilities/folders/) first.                                                                                    |
-| `INVALID_ARGUMENT`  | A `range` that doesn't end after it starts, or an `engine` file name that isn't a plain relative path.                                                                                                |
-| `UNAVAILABLE`       | Another transcription is running. Wait for it, or `cancel()` it.                                                              |
+| `INVALID_ARGUMENT`  | A `range` that doesn't end after it starts, a `vocabulary` with more than 100 phrases or a blank or over-long one, or an `engine` file name that isn't a plain relative path.                         |
+| `UNAVAILABLE`       | Another transcription is running. Wait for it, or `cancel()` it.                                                                                                                                      |
 | `UNSUPPORTED`       | No on-device model exists for the locale (`message` names it); the OS has no recognizer (Windows and Linux) and no `engine` was given; `words: true` with an `engine`; or called outside a Chain app. |
 | `PERMISSION_DENIED` | Before macOS 26 only: the user refused speech recognition, or Siri & Dictation is turned off. `message` says which setting to change.                                                                 |
 | `CANCELLED`         | `cancel()` stopped the transcription.                                                                                                                                                                 |

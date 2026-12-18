@@ -21,6 +21,12 @@ and runs `chain_core::speech::transcribe` on a blocking thread.
 Both backends produce tokens with times, which `group_words` turns into
 phrase segments.
 
+**Vocabulary (request 35).** A `vocabulary` list makes the macOS 26 bridge
+run DictationTranscriber instead of SpeechTranscriber, with the list as the
+analyzer's contextual strings, because SpeechTranscriber ignores them. On
+older macOS it becomes the request's `contextualStrings`. Installed models
+ignore it. The result's `vocabularyApplied` says which happened.
+
 **Video files and Opus (request 39).** Before either backend runs,
 `Input::of` asks AVFoundation to open the file. When it can (MP4/MOV/M4V
 AAC, and Ogg Opus on macOS 26), the backend reads the file itself. When it

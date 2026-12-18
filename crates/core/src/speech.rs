@@ -66,6 +66,9 @@ pub struct Transcript {
     pub words: Option<Vec<WordTiming>>,
     pub locale: String,
     pub engine: EngineUsed,
+    /// Only when `Options::vocabulary` gave words: whether the recognizer favoured them.
+    #[serde(rename = "vocabularyApplied", skip_serializing_if = "Option::is_none")]
+    pub vocabulary_applied: Option<bool>,
 }
 
 /// A part of the file, in milliseconds from its start.
@@ -81,7 +84,12 @@ pub struct Options<'a> {
     pub locale: Option<&'a str>,
     pub words: bool,
     pub range: Option<TimeRange>,
+    /// Words and phrases the recognizer should favour.
+    pub vocabulary: &'a [String],
 }
+
+pub const MAX_VOCABULARY_PHRASES: usize = 100;
+pub const MAX_VOCABULARY_PHRASE_CHARS: usize = 100;
 
 impl Options<'_> {
     fn checked_range(&self) -> Result<Option<TimeRange>, SpeechError> {
@@ -91,6 +99,23 @@ impl Options<'_> {
             }
             range => Ok(range),
         }
+    }
+
+    fn checked_vocabulary(&self) -> Result<&[String], SpeechError> {
+        if self.vocabulary.len() > MAX_VOCABULARY_PHRASES {
+            return Err(SpeechError::InvalidArgument(format!("the vocabulary takes at most {MAX_VOCABULARY_PHRASES} phrases")));
+        }
+        for phrase in self.vocabulary {
+            if phrase.trim().is_empty() {
+                return Err(SpeechError::InvalidArgument("a vocabulary phrase is empty".to_string()));
+            }
+            if phrase.chars().count() > MAX_VOCABULARY_PHRASE_CHARS {
+                return Err(SpeechError::InvalidArgument(format!(
+                    "a vocabulary phrase is longer than {MAX_VOCABULARY_PHRASE_CHARS} characters"
+                )));
+            }
+        }
+        Ok(self.vocabulary)
     }
 }
 
@@ -222,6 +247,7 @@ mod analyzer {
         fn chain_speech_analyzer_transcribe(
             path: *const c_char,
             locale: *const c_char,
+            vocabulary: *const c_char,
             context: *mut c_void,
             on_progress: Progress,
             on_finish: Finish,
@@ -229,6 +255,7 @@ mod analyzer {
         fn chain_speech_analyzer_transcribe_samples(
             sample_rate: f64,
             locale: *const c_char,
+            vocabulary: *const c_char,
             reader: *mut c_void,
             read: Read,
             context: *mut c_void,
@@ -306,6 +333,8 @@ mod analyzer {
         words: Vec<Word>,
         text: String,
         locale: String,
+        #[serde(rename = "vocabularyApplied")]
+        vocabulary_applied: bool,
     }
 
     /// What Swift pulls samples from: the decoded sound, plus the call's
@@ -343,16 +372,24 @@ mod analyzer {
         count as isize
     }
 
-    pub fn transcribe(input: Input, locale: Option<&str>, on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
+    pub fn transcribe(
+        input: Input,
+        locale: Option<&str>,
+        vocabulary: &[String],
+        on_progress: impl FnMut(f64),
+    ) -> Result<Transcript, SpeechError> {
         let locale = locale.map(CString::new).transpose().map_err(|e| SpeechError::Other(e.to_string()))?;
         let locale = locale.as_ref().map_or(std::ptr::null(), |l| l.as_ptr());
+        // A JSON array of strings; JSON escapes any NUL, so this can't fail.
+        let vocabulary_json = CString::new(serde_json::to_string(vocabulary).unwrap_or_default()).unwrap_or_default();
+        let vocabulary_json = vocabulary_json.as_ptr();
         let mut reader = None;
         let (status, payload) = match input {
             Input::File(audio) => {
                 let path = CString::new(audio.to_string_lossy().as_bytes()).map_err(|e| SpeechError::Other(e.to_string()))?;
                 call(
                     |context| unsafe {
-                        chain_speech_analyzer_transcribe(path.as_ptr(), locale, context, forward_progress, forward_finish);
+                        chain_speech_analyzer_transcribe(path.as_ptr(), locale, vocabulary_json, context, forward_progress, forward_finish);
                         cancel_if_requested();
                     },
                     on_progress,
@@ -374,6 +411,7 @@ mod analyzer {
                         chain_speech_analyzer_transcribe_samples(
                             rate,
                             locale,
+                            vocabulary_json,
                             reader.cast(),
                             read_samples,
                             context,
@@ -402,6 +440,7 @@ mod analyzer {
             words: Some(word_timings(&recognized.words)),
             locale: recognized.locale,
             engine: EngineUsed::System,
+            vocabulary_applied: (!vocabulary.is_empty()).then_some(recognized.vocabulary_applied),
         })
     }
 
@@ -418,7 +457,7 @@ mod legacy {
     use objc2::rc::{autoreleasepool, Retained};
     use objc2::{AllocAnyThread, Message};
     use objc2_avf_audio::{AVAudioFile, AVAudioFormat, AVAudioPCMBuffer};
-    use objc2_foundation::{NSError, NSLocale, NSOperationQueue, NSString, NSURL};
+    use objc2_foundation::{NSArray, NSError, NSLocale, NSOperationQueue, NSString, NSURL};
     use objc2_speech::{
         SFSpeechAudioBufferRecognitionRequest, SFSpeechRecognitionRequest, SFSpeechRecognitionResult,
         SFSpeechRecognitionTask, SFSpeechRecognizer, SFSpeechRecognizerAuthorizationStatus,
@@ -562,7 +601,12 @@ mod legacy {
         Ok((Retained::into_super(request), frames as f64 / f64::from(rate)))
     }
 
-    pub fn transcribe(input: Input, locale: Option<&str>, mut on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
+    pub fn transcribe(
+        input: Input,
+        locale: Option<&str>,
+        vocabulary: &[String],
+        mut on_progress: impl FnMut(f64),
+    ) -> Result<Transcript, SpeechError> {
         authorize()?;
         autoreleasepool(|_| {
             let recognizer = recognizer_for(locale)?;
@@ -579,6 +623,10 @@ mod legacy {
                 request.setRequiresOnDeviceRecognition(true);
                 request.setAddsPunctuation(true);
                 request.setShouldReportPartialResults(true);
+                if !vocabulary.is_empty() {
+                    let phrases: Vec<_> = vocabulary.iter().map(|phrase| NSString::from_str(phrase)).collect();
+                    request.setContextualStrings(&NSArray::from_retained_slice(&phrases));
+                }
             }
 
             let (tx, rx) = mpsc::channel();
@@ -624,12 +672,20 @@ mod legacy {
                         words: Some(word_timings(&words)),
                         locale: tag,
                         engine: EngineUsed::System,
+                        vocabulary_applied: (!vocabulary.is_empty()).then_some(true),
                     })
                 }
                 // Audio with no speech ends in an error, not an empty result.
                 Err(message) if message.contains("No speech detected") => {
                     on_progress(1.0);
-                    Ok(Transcript { text: String::new(), segments: Vec::new(), words: Some(Vec::new()), locale: tag, engine: EngineUsed::System })
+                    Ok(Transcript {
+                        text: String::new(),
+                        segments: Vec::new(),
+                        words: Some(Vec::new()),
+                        locale: tag,
+                        engine: EngineUsed::System,
+                        vocabulary_applied: (!vocabulary.is_empty()).then_some(true),
+                    })
                 }
                 Err(message) if message.contains("Dictation are disabled") => Err(SpeechError::PermissionDenied(
                     "on-device speech recognition needs Dictation — turn it on in System Settings → Keyboard → Dictation"
@@ -673,12 +729,13 @@ impl<'a> Input<'a> {
 #[cfg(target_os = "macos")]
 pub fn transcribe(audio: &Path, options: &Options, on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
     let range = options.checked_range()?;
+    let vocabulary = options.checked_vocabulary()?;
     let _running = RunningGuard::acquire()?;
     let input = Input::of(audio, range)?;
     let mut transcript = if analyzer::available() {
-        analyzer::transcribe(input, options.locale, on_progress)?
+        analyzer::transcribe(input, options.locale, vocabulary, on_progress)?
     } else {
-        legacy::transcribe(input, options.locale, on_progress)?
+        legacy::transcribe(input, options.locale, vocabulary, on_progress)?
     };
     if let Some(range) = range {
         shift_times(&mut transcript, range.from_ms);
@@ -711,6 +768,7 @@ pub fn locales() -> Result<Vec<String>, SpeechError> {
 #[cfg(not(target_os = "macos"))]
 pub fn transcribe(_audio: &Path, options: &Options, _on_progress: impl FnMut(f64)) -> Result<Transcript, SpeechError> {
     options.checked_range()?;
+    options.checked_vocabulary()?;
     let _running = RunningGuard::acquire()?;
     Err(SpeechError::Unsupported(
         "this platform has no built-in speech engine — install a speech model and pass it as `engine`".to_string(),
@@ -731,6 +789,7 @@ pub fn transcribe_with_engine(
     on_progress: impl FnMut(f64),
 ) -> Result<Transcript, SpeechError> {
     let range = options.checked_range()?;
+    let vocabulary = options.checked_vocabulary()?;
     if options.words {
         return Err(SpeechError::Unsupported("installed speech models don't report word times yet".to_string()));
     }
@@ -741,6 +800,8 @@ pub fn transcribe_with_engine(
         shift_times(&mut transcript, range.from_ms);
     }
     transcript.engine = EngineUsed::Model { model_id: engine.model_id.clone() };
+    // Installed models can't be biased yet.
+    transcript.vocabulary_applied = (!vocabulary.is_empty()).then_some(false);
     Ok(transcript)
 }
 
@@ -797,6 +858,18 @@ mod tests {
     }
 
     #[test]
+    fn a_vocabulary_is_bounded_and_has_no_empty_phrases() {
+        let check = |phrases: &[String]| Options { vocabulary: phrases, ..Options::default() }.checked_vocabulary().map(<[String]>::len);
+        assert_eq!(check(&[]).unwrap(), 0);
+        assert_eq!(check(&["Claude".to_string(), "lazify-chain".to_string()]).unwrap(), 2);
+        assert_eq!(check(&vec!["a".to_string(); MAX_VOCABULARY_PHRASES]).unwrap(), MAX_VOCABULARY_PHRASES);
+        assert!(matches!(check(&vec!["a".to_string(); MAX_VOCABULARY_PHRASES + 1]), Err(SpeechError::InvalidArgument(_))));
+        assert!(matches!(check(&["  ".to_string()]), Err(SpeechError::InvalidArgument(_))));
+        assert!(matches!(check(&["é".repeat(MAX_VOCABULARY_PHRASE_CHARS + 1)]), Err(SpeechError::InvalidArgument(_))));
+        assert_eq!(check(&["é".repeat(MAX_VOCABULARY_PHRASE_CHARS)]).unwrap(), 1);
+    }
+
+    #[test]
     fn shifting_moves_segments_and_words_from_the_start_of_the_file() {
         let words = vec![word("hello", 0.5, 0.9), word("there", 1.0, 1.4)];
         let mut transcript = Transcript {
@@ -805,6 +878,7 @@ mod tests {
             words: Some(word_timings(&words)),
             locale: "en-US".to_string(),
             engine: EngineUsed::System,
+            vocabulary_applied: None,
         };
         shift_times(&mut transcript, 60_000);
         assert_eq!((transcript.segments[0].start_ms, transcript.segments[0].end_ms), (60_500, 61_400));
@@ -820,10 +894,14 @@ mod tests {
             words,
             locale: "en-US".to_string(),
             engine,
+            vocabulary_applied: None,
         };
         let system = serde_json::to_value(transcript(EngineUsed::System, None)).unwrap();
         assert_eq!(system["engine"], serde_json::json!({ "kind": "system" }));
         assert!(system.get("words").is_none());
+        assert!(system.get("vocabularyApplied").is_none());
+        let ignored = Transcript { vocabulary_applied: Some(false), ..transcript(EngineUsed::System, None) };
+        assert_eq!(serde_json::to_value(ignored).unwrap()["vocabularyApplied"], false);
         let model = serde_json::to_value(transcript(
             EngineUsed::Model { model_id: "whisper-base".to_string() },
             Some(vec![WordTiming { text: "a".to_string(), start_ms: 1, end_ms: 2 }]),
@@ -903,6 +981,35 @@ mod tests {
 
         let without = Options { words: false, ..whole };
         assert!(transcribe(&fixture("lecture.mp4"), &without, |_| {}).unwrap().words.is_none());
+    }
+
+    /// `names.m4a` says "Open Mneme and ask Kwyjibo to sync the Zorblatt
+    /// board with Anuboost, then tell Quixel Nyx it is done." Same switch
+    /// as above. Without a vocabulary the OS engine hears none of the names.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_engine_favours_a_vocabulary() {
+        if std::env::var_os("CHAIN_TEST_SYSTEM_SPEECH").is_none() {
+            eprintln!("skipped: set CHAIN_TEST_SYSTEM_SPEECH to run against the OS engine");
+            return;
+        }
+        let names = ["Mneme", "Kwyjibo", "Zorblatt", "Anuboost", "Quixel Nyx"].map(String::from);
+        let plain = Options { locale: Some("en-US"), words: true, ..Options::default() };
+        let unbiased = transcribe(&fixture("names.m4a"), &plain, |_| {}).unwrap();
+        assert_eq!(unbiased.vocabulary_applied, None);
+        assert!(!unbiased.text.contains("Kwyjibo"), "{}", unbiased.text);
+
+        // The whole file is read by the OS; a range goes through Chain's own decoding.
+        let whole = Options { vocabulary: &names, ..plain };
+        let ranged = Options { range: Some(TimeRange { from_ms: 0, to_ms: 60_000 }), ..whole };
+        for options in [whole, ranged] {
+            let biased = transcribe(&fixture("names.m4a"), &options, |_| {}).unwrap();
+            assert_eq!(biased.vocabulary_applied, Some(true));
+            let heard = names.iter().filter(|name| biased.text.contains(name.as_str())).count();
+            assert!(heard >= 4, "only {heard} names in {:?}", biased.text);
+            assert!(biased.words.is_some_and(|w| w.len() >= 15 && w.windows(2).all(|pair| pair[0].start_ms <= pair[1].start_ms)));
+            assert!(!biased.segments.is_empty());
+        }
     }
 
     /// Whisper base through sherpa-onnx, only when CHAIN_TEST_SPEECH_MODELS

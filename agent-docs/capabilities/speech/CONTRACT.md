@@ -13,9 +13,9 @@ server fallback, ever, including when the on-device path is unavailable.
 ```
 transcribe(
   source: string | { path: string },        // a desktop.files reference, or a path under a desktop.folders grant
-  options?: { locale?; engine?; words?: boolean; range?: { fromMs; toMs } },  // locale: BCP-47; default = system locale
+  options?: { locale?; engine?; words?: boolean; range?: { fromMs; toMs }; vocabulary?: string[] },  // locale: BCP-47; default = system locale
   onProgress?: (fraction: number) => void,  // 0–1, best effort
-): Promise<{ text; segments: { startMs; endMs; text }[]; words?: { text; startMs; endMs }[]; locale; engine }>
+): Promise<{ text; segments: { startMs; endMs; text }[]; words?: { text; startMs; endMs }[]; locale; engine; vocabularyApplied? }>
 ```
 
 ### A file where the user left it: `{ path }`
@@ -48,6 +48,35 @@ not from `fromMs`. The sound before `fromMs` is decoded and skipped, so
 reaching a late range costs decoding time, not recognition time. Words cut
 by the window's edges may be missing or partial. `onProgress` covers the
 window.
+
+### `options.vocabulary` — words to favour
+
+Requested by lazify-chain (request 35): its voice assistant heard "cloud"
+for Claude and "lazy by chain" for lazify-chain. `vocabulary` is a list of
+words and phrases the app expects, such as product, project and people's
+names, written the way they should appear in the text. The recognizer
+favours them; it is a hint, not a guarantee, and a phrase that sounds
+nothing like the audio is not forced in.
+
+- At most 100 phrases, each 1 to 100 characters and not blank, else
+  `INVALID_ARGUMENT`. An empty list is the same as no list.
+- `vocabularyApplied` in the result is present exactly when a non-empty
+  list was given: `true` if the recognizer that ran was given the list,
+  `false` if it can't take one and ignored it. A list is never an error
+  because an engine can't use it, so an app keeps its own correction step
+  for the `false` case.
+- **The OS engine applies it** (`true`). On macOS 26 that means a
+  different on-device recognizer than the one used without a list, because
+  only that one can be biased. It is the same locale and still never
+  leaves the machine, but its text differs: fewer commas and full stops,
+  numbers written as digits ("12%"), and ordinary words can come out
+  differently, so `segments` break at pauses more than at sentence ends.
+  It also needs cleaner sound: heavily compressed audio that the default
+  recognizer still reads can come back cut short. Pass a list for audio
+  where the names matter (a spoken command), not for every recording.
+  A locale that recognizer lacks falls back to the default one, `false`.
+- **An installed-model `engine` ignores it** (`false`) for now.
+- `words` and `range` work with a list as without.
 
 ### `engine` in the result
 
@@ -136,7 +165,8 @@ installed.
   which is `NATIVE_FAILURE`.
 - `NOT_GRANTED` — a `{ path }` outside every `desktop.folders` grant.
 - `INVALID_ARGUMENT` — an `engine` file name that isn't a plain relative
-  path, a `range` that doesn't end after it starts, or a call giving both
+  path, a `range` that doesn't end after it starts, a `vocabulary` with
+  more than 100 phrases or a blank or over-long one, or a call giving both
   a reference and a path.
 - `UNAVAILABLE` — another transcription is running.
 - `UNSUPPORTED` — no on-device model exists for the locale (the message
@@ -165,6 +195,8 @@ That emits `NSSpeechRecognitionUsageDescription` (see
 
 - No live microphone transcription. That's a different, streaming API;
   add it when an app needs it.
+- No weights per vocabulary phrase, no pronunciations, no trained custom
+  language model, and no vocabulary remembered between calls.
 - No speaker labels, alternatives or confidence. Word times only from the OS engine (see `options.words`).
 - No cloud recognition, ever.
 - No translation or summarizing — apps do that on the text.

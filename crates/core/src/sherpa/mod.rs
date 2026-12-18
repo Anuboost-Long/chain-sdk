@@ -110,7 +110,7 @@ fn split_points(samples: &[f32], max: usize) -> Vec<usize> {
 fn transcript_of(segments: Vec<Segment>, locale: String) -> Transcript {
     let segments: Vec<Segment> = segments.into_iter().filter(|s| !s.text.is_empty()).collect();
     let text = segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ");
-    Transcript { text, segments, words: None, locale, engine: EngineUsed::System }
+    Transcript { text, segments, words: None, locale, engine: EngineUsed::System, vocabulary_applied: None }
 }
 
 #[cfg(not(chain_no_sherpa))]
