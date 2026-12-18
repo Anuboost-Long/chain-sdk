@@ -454,12 +454,12 @@ build includes `desktop.tts` (next section). See
 
 ### Only the capabilities the app calls — `package.json` "chain.capabilities"
 
-Six capabilities carry native weight of their own: `speech` (sherpa-onnx,
+Seven capabilities carry native weight of their own: `speech` (sherpa-onnx,
 the Swift SpeechAnalyzer bridge, symphonia + opus-decoder, Apple's Speech
 framework), `tts` (speech's engine plus the GPL voices), `embeddings`
 (sherpa-onnx's ONNX Runtime, tokenizers), `audioRecorder` (SpeexDSP, the
-Swift Core Audio recorder), `vision` (Vision/ImageIO bindings and bridge)
-and `share` (its Swift bridge). Each is a chain-core Cargo feature (all
+Swift Core Audio recorder), `vision` (Vision/ImageIO bindings and bridge),
+`share` (its Swift bridge) and `sqlServer` (the TDS driver with TLS). Each is a chain-core Cargo feature (all
 on by default, for chain-core's own tests and the playground) and a
 feature of the generated app crate (`templates/native/Cargo.toml`), and
 the template `lib.rs` registers its commands only with that feature.
@@ -472,8 +472,8 @@ capability is always compiled: none of them adds a library worth gating.
 - `"chain": { "capabilities": ["speech", "share"] }` replaces detection
   with exactly that list — for a call detection can't see (another
   package, a computed name), or to leave out a false hit. `[]` leaves all
-  six out; an unknown name fails the run.
-- `chain dev` compiles all six, so every app shares one dev build cache.
+  seven out; an unknown name fails the run.
+- `chain dev` compiles all seven, so every app shares one dev build cache.
   A call that works in dev but isn't detected only fails in the release
   build — list it in `chain.capabilities`.
 - Calling a left-out capability rejects `UNSUPPORTED` naming it and how
@@ -1077,7 +1077,7 @@ build`): the engine against real SQLite. Add a case here for any new
 - `packages/cli/src/features.ts` — the Cargo features `chain dev`/`chain
 build` pass: `chain.gpl`, and which optional capabilities a release
   build compiles in (detection over `src/`, `chain.capabilities`). The
-  same six names gate `crates/core` (`Cargo.toml`, `lib.rs`, `build.rs`),
+  same seven names gate `crates/core` (`Cargo.toml`, `lib.rs`, `build.rs`),
   `templates/native/Cargo.toml` and `templates/lib.rs`, and
   `packages/sdk/src/native.ts` maps their command prefixes for the
   left-out error — a new heavy capability goes in all of them.
@@ -1094,8 +1094,7 @@ build` pass: `chain.gpl`, and which optional capabilities a release
   `performDrag()` both build on — read its comment before changing either;
   the title-bar/traffic-light inset it corrects for is measured live, not
   a constant (see the `chain inspect` section above for why that matters).
-- `packages/cli/templates/dev_inspector.rs` (mirrored by hand in
-  `apps/playground/src-tauri/src/dev_inspector.rs`) — the actual bridge:
+- `packages/cli/templates/dev_inspector.rs` — the actual bridge:
   `TcpListener` on a `chain-dev-inspector`-feature-gated thread, the
   eval-wrap-and-await-callback round trip, `rect`'s window-geometry
   query, the info-file writer (port/token/pid — pid is read by

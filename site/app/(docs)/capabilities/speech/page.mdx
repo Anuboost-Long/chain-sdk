@@ -1,0 +1,225 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Speech',
+	description: 'desktop.speech: transcribe audio and video files on the device.'
+};
+
+# Speech
+
+<div className="lead">
+	Turn a recording into text on the user's own computer. Give it an audio or video file and get back
+	the transcript, split into timed phrases. The sound never leaves the machine.
+</div>
+
+<PlatformSupport name="speech" />
+
+## Example
+
+A transcribe button with progress and a cancel button. The recording was stored earlier with
+[Files](/capabilities/files/).
+
+```tsx title="src/components/TranscribeRecording.tsx"
+import { desktop, type ChainError, type Transcript } from '@chain/sdk';
+import { useState } from 'react';
+
+export function TranscribeRecording({ reference }: Readonly<{ reference: string }>) {
+	const [progress, setProgress] = useState<number>();
+	const [transcript, setTranscript] = useState<Transcript>();
+	const [failure, setFailure] = useState<string>();
+
+	async function transcribe() {
+		setFailure(undefined);
+		setProgress(0);
+		try {
+			setTranscript(await desktop.speech.transcribe(reference, { locale: 'en-US' }, setProgress));
+		} catch (e) {
+			const error = e as ChainError;
+			if (error.code !== 'CANCELLED') setFailure(error.message);
+		} finally {
+			setProgress(undefined);
+		}
+	}
+
+	if (progress !== undefined) {
+		return (
+			<>
+				<progress value={progress} />
+				<button onClick={() => desktop.speech.cancel()}>Cancel</button>
+			</>
+		);
+	}
+
+	return (
+		<>
+			<button onClick={transcribe}>Transcribe</button>
+			{failure && <p role="alert">{failure}</p>}
+			{transcript?.segments.map((segment) => (
+				<p key={segment.startMs}>{segment.text}</p>
+			))}
+		</>
+	);
+}
+```
+
+### A file where the user left it
+
+A large video shouldn't be copied into your app first. Pass `{ path }` for a file under a
+[Folders](/capabilities/folders/) grant and it's read in place. Here only 30 to 45 seconds are transcribed, with a
+time for every word:
+
+```ts
+const part = await desktop.speech.transcribe(
+	{ path: video.path },
+	{ words: true, range: { fromMs: 30_000, toMs: 45_000 } }
+);
+
+part.words?.[0]; // { text, startMs, endMs }, counted from the start of the file
+```
+
+### An installed model instead of the OS recognizer
+
+With `engine`, the file is transcribed by a model the user downloaded through [Models](/capabilities/models/). This
+is how transcription works on a computer whose OS has no recognizer of its own. It needs two installed models: the
+speech model, and a Silero VAD model that finds where the speech is.
+
+```ts
+const transcript = await desktop.speech.transcribe(reference, {
+	engine: {
+		modelId: 'moonshine-tiny-en',
+		config: {
+			type: 'moonshine',
+			encoder: 'encoder_model.ort',
+			mergedDecoder: 'decoder_model_merged.ort',
+			tokens: 'tokens.txt'
+		},
+		vad: { modelId: 'silero-vad', model: 'silero_vad.onnx' }
+	}
+});
+```
+
+## API
+
+<ContractSource name="speech" />
+
+### `transcribe(source, options?, onProgress?)`
+
+Transcribes an audio file, or the first sound track of a video file, and resolves with a `Transcript`.
+
+`source` is one of:
+
+- A string: a [Files](/capabilities/files/) reference.
+- `{ path }`: an absolute path inside a [Folders](/capabilities/folders/) grant, including your app's own data and
+  temp folders. The file is read where it is and never copied.
+
+`options`:
+
+- `locale` is a BCP-47 tag like `"en-US"`. Leave it out to use the system locale.
+- `engine` transcribes with an installed model instead of the OS recognizer. See
+  [Installed models](#installed-models).
+- `words: true` also returns every recognized word with its time. Only the OS recognizer reports word times, so
+  `words: true` together with `engine` rejects with `UNSUPPORTED`.
+- `range: { fromMs, toMs }` transcribes only that part of the file. `toMs` must be greater than `fromMs`; a `toMs`
+  past the end of the file is fine.
+
+`onProgress` is called with fractions from 0 to 1, ending with `1`. They're estimates and may jump. With a `range`,
+they cover the range.
+
+The `Transcript` it resolves with:
+
+- `text` is the whole transcript, punctuated, with sentences joined by spaces.
+- `segments` are phrase-sized pieces in order, each with `startMs`, `endMs` and `text`. A new segment starts at a
+  pause of 0.8 seconds or more, or at a sentence end once the segment is 3 seconds long. No segment runs past 15
+  seconds.
+- `words` is present only when you asked for `words: true` (the default is `false`). Each item is
+  `{ text, startMs, endMs }`.
+- `locale` is the locale actually used. Asking for `"en"` may come back as `"en-US"`.
+- `engine` says what produced the text: `{ kind: "system" }` for the OS recognizer, or `{ kind: "model", modelId }`
+  for an installed model. Store it with a cached transcript to decide later whether to redo it.
+
+### `cancel()`
+
+Stops the running transcription. Its `transcribe()` promise rejects with `CANCELLED`. `cancel()` resolves immediately,
+and does nothing when no transcription is running.
+
+### `locales()`
+
+Resolves with the BCP-47 locales `transcribe` accepts on this computer with the OS recognizer. On macOS 26 that's
+every locale with an on-device model, whether it's installed or still to download. Before macOS 26, it's only the
+locales whose model is already installed.
+
+### Installed models
+
+`engine` has three parts:
+
+- `modelId` is the id the speech model was installed under with [Models](/capabilities/models/).
+- `config` says which family the model is and which of its files is which, by name relative to the model. The
+  families are `whisper`, `sense-voice`, `moonshine` (both its file layouts), `paraformer`, `transducer` and
+  `nemo-ctc`. The file names come from your app's own model catalog.
+- `vad` names the installed Silero VAD model and its file.
+
+The result has the same shape. `segments` are the stretches of speech the VAD found. For Whisper and SenseVoice
+models, `locale` picks the language (only its first part, like `en`, is used). The `locale` in the result is the one
+you passed, or else the config's `language`, or else `"und"`.
+
+## Behavior
+
+- **Nothing leaves the computer.** There is no cloud recognition and no server fallback, including when on-device
+  recognition isn't available.
+- **Compiled in only when used.** `chain build` includes speech in a release only when a file under `src/` calls
+  `desktop.speech` or `package.json` lists it in `"chain.capabilities"`; see [chain build](/cli/build/).
+- **One transcription at a time.** Starting another while one runs rejects with `UNAVAILABLE`.
+- **Audio and video.** These work with every engine, and the OS recognizer also takes anything else the OS can
+  decode. For a video, the picture is ignored and only the first sound track is read.
+
+  | Container                               | Sound              |
+  | --------------------------------------- | ------------------ |
+  | MP4, MOV, M4V (video), m4a              | AAC                |
+  | WebM, Matroska (`.mkv`), audio or video | Opus, Vorbis       |
+  | Ogg (`.opus`, `.ogg`)                   | Opus, Vorbis       |
+  | mp3, wav, flac, caf, aiff               | their usual codecs |
+
+- **Times count from the start of the file.** That holds for segments and words, for video files, and when you pass
+  a `range`: times are never counted from `fromMs`.
+- **A range still decodes what comes before it.** The sound before `fromMs` is decoded and skipped, so reaching a
+  late range costs decoding time but no recognition time. Words cut by the edges of the range may be missing or
+  partial.
+- **Long recordings work.** Timestamps stay continuous from the start of the file.
+- **No speech isn't an error.** A file with sound but no speech resolves with an empty `text` and no segments. A file
+  with no sound track at all rejects with `NOT_FOUND`.
+- **The first use of a locale may need the network.** On macOS 26 the locale's on-device model may be downloaded
+  once. After that it works offline.
+
+### Permission on older macOS
+
+macOS 26 asks the user nothing. Earlier versions of macOS ask for permission to recognize speech, so an app that
+supports them declares the text shown in that prompt:
+
+```json title="package.json"
+"chain": { "permissions": { "speechRecognition": "Transcribes your recordings on this Mac." } }
+```
+
+## Errors
+
+| Code                | When                                                                                                                                                                                                  |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NOT_FOUND`         | The reference isn't a stored file, the `{ path }` file doesn't exist, the `engine`'s model or one of its files isn't installed, or the file has no sound track (`message` says so).                   |
+| `NOT_GRANTED`       | A `{ path }` outside every folder grant. Ask the user for the folder with [Folders](/capabilities/folders/) first.                                                                                    |
+| `INVALID_ARGUMENT`  | A `range` that doesn't end after it starts, or an `engine` file name that isn't a plain relative path.                                                                                                |
+| `UNAVAILABLE`       | Another transcription is running. Wait for it, or `cancel()` it.                                                              |
+| `UNSUPPORTED`       | No on-device model exists for the locale (`message` names it); the OS has no recognizer (Windows and Linux) and no `engine` was given; `words: true` with an `engine`; or called outside a Chain app. |
+| `PERMISSION_DENIED` | Before macOS 26 only: the user refused speech recognition, or Siri & Dictation is turned off. `message` says which setting to change.                                                                 |
+| `CANCELLED`         | `cancel()` stopped the transcription.                                                                                                                                                                 |
+| `NATIVE_FAILURE`    | Anything else, such as a file that isn't audio or video, a sound track in a codec that can't be decoded, or an installed model whose files don't match its `type`.                                    |
+
+Call `locales()` before offering a language. Where the OS has no recognizer, transcribe with an installed model
+through `engine`.
+
+## Not included
+
+- **No cloud recognition,** ever.
+- **No live transcription from the microphone.** Only stored files are transcribed.
+- **No speaker labels, alternatives or confidence scores.**
+- **No word times from installed models.** Only the OS recognizer reports them.
+- **No translation or summarizing.** Do that on the text.
+- **No extracting a video's sound to its own file,** and no reading text shown in the picture.

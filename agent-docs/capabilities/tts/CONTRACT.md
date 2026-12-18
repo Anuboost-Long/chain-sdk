@@ -15,8 +15,8 @@ into the app. Requested by mneme (request 21, part 2) for read-aloud.
 
 in its own `package.json` — `chain dev`/`chain build` then build
 chain-core with its `tts` feature. By setting it, the app accepts GPL-3.0
-obligations for its releases. Without it, both methods reject
-`UNSUPPORTED` and the app contains no GPL code. See
+obligations for its releases. Without it, every method except `cancel()`
+(a no-op) rejects `UNSUPPORTED` and the app contains no GPL code. See
 `agent-docs/capabilities/models/research/LICENSING.md`.
 
 ## `desktop.tts.voices(modelId, config)`

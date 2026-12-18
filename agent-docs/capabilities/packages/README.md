@@ -15,20 +15,23 @@ a download with no data for 30 s fails. See `CONTRACT.md`.
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
 const installed = await desktop.packages.install(
-  { id: "tailwind", url: vsixUrl, sha256, archive: "zip" }, // .vsix isn't inferred as zip
-  (received, total) => setProgress(total ? received / total : null)
+	{ id: 'tailwind', url: vsixUrl, sha256, archive: 'zip' }, // .vsix isn't inferred as zip
+	(received, total) => setProgress(total ? received / total : null)
 );
 // installed.path: absolute folder, laid out as the archive is
 
-const server = await desktop.packages.resolve("tailwind", "extension/dist/tailwindServer.js"); // NOT_FOUND if missing
-const ls = await desktop.processRunner.run("node", [server, "--stdio"], onBytes, { output: "bytes", keepStdinOpen: true });
+const server = await desktop.packages.resolve('tailwind', 'extension/dist/tailwindServer.js'); // NOT_FOUND if missing
+const ls = await desktop.processRunner.run('node', [server, '--stdio'], onBytes, {
+	output: 'bytes',
+	keepStdinOpen: true
+});
 
-await desktop.packages.cancel("sonarlint"); // its install rejects CANCELLED, nothing kept
-await desktop.packages.list();              // [{ id, path, sizeBytes, installedAt }]
-await desktop.packages.remove("tailwind");  // idempotent; stop processes running from it first
+await desktop.packages.cancel('sonarlint'); // its install rejects CANCELLED, nothing kept
+await desktop.packages.list(); // [{ id, path, sizeBytes, installedAt }]
+await desktop.packages.remove('tailwind'); // idempotent; stop processes running from it first
 ```
 
 Every scaffolded app gets the commands through `chain update`
@@ -45,4 +48,4 @@ Every scaffolded app gets the commands through `chain update`
   tests cover hostile archives and the unlifted zip layout.
 - `packages/sdk/src/packages.ts` — SDK wrapper and error mapping.
 - `packages/cli/templates/lib.rs` (`PackagesState`, `packages_*`
-  commands) and `apps/playground/src-tauri/src/lib.rs`, kept identical.
+  commands).

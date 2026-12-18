@@ -1,15 +1,15 @@
-import { ContractSource, PlatformSupport } from "@/components/capability";
+import { ContractSource, PlatformSupport } from '@/components/capability';
 
 export const metadata = {
-  title: "Folders",
-  description: "desktop.folders: work with real files in folders the user chose."
+	title: 'Folders',
+	description: 'desktop.folders: work with real files in folders the user chose.'
 };
 
 # Folders
 
 <div className="lead">
-  Open a folder the user chooses, such as a project or a notes vault, and list, read, write, move and watch the files
-  in it by their real paths. The user's choice is remembered across restarts.
+	Open a folder the user chooses, such as a project or a notes vault, and list, read, write, move
+	and watch the files in it by their real paths. The user's choice is remembered across restarts.
 </div>
 
 <PlatformSupport name="folders" />
@@ -19,35 +19,35 @@ export const metadata = {
 An "Open project" button that indexes the chosen folder:
 
 ```tsx title="src/components/OpenProject.tsx"
-import { desktop, type FolderEntry, type FolderGrant } from "@chain/sdk";
-import { useState } from "react";
+import { desktop, type FolderEntry, type FolderGrant } from '@chain/sdk';
+import { useState } from 'react';
 
 export function OpenProject() {
-  const [project, setProject] = useState<FolderGrant>();
-  const [files, setFiles] = useState<FolderEntry[]>([]);
+	const [project, setProject] = useState<FolderGrant>();
+	const [files, setFiles] = useState<FolderEntry[]>([]);
 
-  async function open() {
-    const [chosen] = await desktop.folders.pick();
-    if (!chosen) return; // cancelled
-    setProject(chosen);
-    const entries = await desktop.folders.list(chosen.path, {
-      recursive: true,
-      skipFolders: ["node_modules", ".git"]
-    });
-    setFiles(entries.filter((entry) => entry.kind === "file"));
-  }
+	async function open() {
+		const [chosen] = await desktop.folders.pick();
+		if (!chosen) return; // cancelled
+		setProject(chosen);
+		const entries = await desktop.folders.list(chosen.path, {
+			recursive: true,
+			skipFolders: ['node_modules', '.git']
+		});
+		setFiles(entries.filter((entry) => entry.kind === 'file'));
+	}
 
-  return (
-    <section>
-      <button onClick={open}>Open project</button>
-      {project && <h2>{project.path}</h2>}
-      <ul>
-        {files.map((file) => (
-          <li key={file.path}>{file.path.slice(project!.path.length + 1)}</li>
-        ))}
-      </ul>
-    </section>
-  );
+	return (
+		<section>
+			<button onClick={open}>Open project</button>
+			{project && <h2>{project.path}</h2>}
+			<ul>
+				{files.map((file) => (
+					<li key={file.path}>{file.path.slice(project!.path.length + 1)}</li>
+				))}
+			</ul>
+		</section>
+	);
 }
 ```
 
@@ -56,7 +56,7 @@ export function OpenProject() {
 Grants are remembered, so the app can reopen its folders without asking again:
 
 ```ts
-const projects = (await desktop.folders.grants()).filter((grant) => grant.source !== "declared");
+const projects = (await desktop.folders.grants()).filter((grant) => grant.source !== 'declared');
 ```
 
 ### Editing a file
@@ -66,7 +66,7 @@ Writes are atomic: the file holds either the old content or the new, even if the
 ```ts
 const envPath = `${project.path}/.env`;
 const text = await desktop.folders.readText(envPath);
-await desktop.folders.writeText(envPath, text.replace("PORT=3000", "PORT=3001"));
+await desktop.folders.writeText(envPath, text.replace('PORT=3000', 'PORT=3001'));
 ```
 
 ### Reading another tool's data
@@ -91,16 +91,22 @@ Two folders belong to your app, with real paths you can pass to other programs. 
 may clear `temp`.
 
 ```ts
-const data = await desktop.folders.appFolder("data");
+const data = await desktop.folders.appFolder('data');
 const gitDir = `${data.path}/shadow-repos/${projectId}`;
 await desktop.folders.createFolder(gitDir);
-await desktop.processRunner.run("git", [`--git-dir=${gitDir}`, `--work-tree=${project.path}`, "init"], onOutput);
+await desktop.processRunner.run(
+	'git',
+	[`--git-dir=${gitDir}`, `--work-tree=${project.path}`, 'init'],
+	onOutput
+);
 ```
 
 ### Watching for changes
 
 ```ts
-const watch = await desktop.folders.watch(project.path, (changes) => refresh(changes), { recursive: true });
+const watch = await desktop.folders.watch(project.path, (changes) => refresh(changes), {
+	recursive: true
+});
 // later
 await watch.stop();
 ```
@@ -112,9 +118,15 @@ await watch.stop();
 ### Granting
 
 - `pick({ multiple?, files? })` shows the folder picker and grants what the user chooses. It resolves `[]` on cancel.
-  `files: true` allows files as well as folders (macOS only for now).
+  `files: true` allows files as well as folders. Choosing something already granted returns the existing grant.
 - `onDrop(handler)` grants whatever the user drops onto the window while a handler is subscribed.
-- `grants()` lists every grant; `revoke(id)` forgets one the user picked or dropped.
+- `onDrag(handler)` reports files being dragged over the window before any drop, so you can highlight a drop
+  target: one `start` (`x`, `y`, `count`, `hasFolder`), a `move` as the pointer moves, then one `end` with
+  `dropped`. It never gives names and grants nothing; only a drop does, through `onDrop`.
+- `grants()` lists every grant; `revoke(id)` forgets one the user picked or dropped. Revoking an unknown id still
+  resolves; revoking a folder declared in `package.json` rejects with `INVALID_ARGUMENT`.
+- `onDrop` and `onDrag` return a function that unsubscribes. With no handler subscribed, drops are ignored and grant
+  nothing. A reload drops every subscription.
 - `appFolder("data" | "temp")` returns one of your app's own folders. These are always writable and aren't listed by
   `grants()`.
 
@@ -128,33 +140,74 @@ symlinks resolved, and the letter case as stored on disk.
 `list`, `stat`, `exists`, `readText`, `readBytes`, `writeText`, `writeBytes`, `createFolder`, `move`, and
 `delete` (optionally `{ toTrash: true }`).
 
+Things the names don't tell you:
+
+- `list(path, { recursive?, skipFolders? })` reports a skipped folder but doesn't enter it. `skipFolders` matches
+  exact names, case-sensitively. Symlinked folders are listed, never entered.
+- `readText` and `readBytes` take `maxBytes` and reject with `TOO_LARGE` before reading anything. `readBytes` also
+  takes `offset` and `length`, for reading part of a file.
+- `stat` doesn't follow a final symlink. `exists` rejects with `NOT_GRANTED` outside every grant instead of
+  resolving `false`.
+- `writeText` and `writeBytes` are atomic, need the parent folder to exist, and keep an existing file's permissions.
+- `createFolder` creates missing parents and resolves if the folder is already there.
+- `delete` resolves if the path is already gone, and removes a symlink, never its target.
+
+### Watching
+
+`watch(path, onChange, { recursive? })` resolves with a handle once the OS watcher is running. `path` can be a folder
+or a file, and a read-only grant is enough. Each change has a kind: `created`, `modified`, `removed`, `renamed`,
+`other`, or `rescan`. A rename reports both paths when the OS knows them. `stop()` is safe to call more than once,
+and revoking a grant doesn't stop a running watch.
+
+### Playing media in place
+
+```tsx
+const src = await desktop.folders.url(videoPath);
+const check = await desktop.folders.canPlay(videoPath);
+return check.playable ? (
+	<video src={src} controls />
+) : (
+	<p>This video's format can't be played here.</p>
+);
+```
+
+- `url(path)` resolves with a URL a `<video>`, `<audio>` or `<img>` can load for a file under a grant, without
+  reading it into JavaScript. Seeking in a multi-gigabyte file reads only the bytes needed.
+- The grant is checked when `url()` is called. The URL then works for the life of the app, and the file is read
+  fresh each time: a file deleted afterwards fails to load.
+- `canPlay(path, { timeoutMs? })` loads the file's metadata in a hidden element and resolves `{ playable, reason? }`.
+  `timeoutMs` defaults to 10000.
+  A video whose container opens but whose picture can't be decoded is reported as not playable.
+
 ## Behavior
 
 - **Symlinks are followed only into granted folders.** A link pointing outside is rejected for reading and writing,
   but can still be inspected and deleted.
 - **`readText` is strict UTF-8.** A file that isn't valid UTF-8 rejects instead of being decoded lossily. Read it with
   `readBytes`.
-- **`move` won't overwrite.** It rejects if the target exists, except a case-only rename like `readme.md` →
-  `README.md`.
+- **`move` won't overwrite.** It rejects with `INVALID_ARGUMENT` if the target exists, except a case-only rename like `readme.md` →
+  `README.md`. Across volumes it copies, keeping links as links and file modes.
 - **A granted folder itself can't be moved or deleted.** Revoke it instead.
 - **Watch events can arrive batched or late.** A `rescan` change means the OS lost track and anything under the
   folder may have changed.
 
 ## Errors
 
-| Code                | When                                                                          |
-| ------------------- | ----------------------------------------------------------------------------- |
-| `NOT_GRANTED`       | The path is outside every grant, or it's a write to a read-only folder.       |
-| `PERMISSION_DENIED` | The OS refused, for example macOS privacy protection on Documents.            |
-| `NOT_FOUND`         | The path, or a write's parent folder, doesn't exist.                          |
-| `INVALID_ARGUMENT`  | A relative path or `..`, the wrong kind (a folder read as a file), and so on. |
-| `UNAVAILABLE`       | Another program has the file locked.                                          |
-| `TOO_LARGE`         | A read would exceed `maxBytes`.                                               |
-| `UNSUPPORTED`       | Called outside a Chain app, or `toTrash` where it isn't supported yet.        |
+| Code                | When                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------- |
+| `NOT_GRANTED`       | The path is outside every grant, or it's a write to a read-only folder.                           |
+| `PERMISSION_DENIED` | The OS refused, for example macOS privacy protection on Documents.                                |
+| `NOT_FOUND`         | The path, or a write's parent folder, doesn't exist.                                              |
+| `INVALID_ARGUMENT`  | A relative path or `..`, the wrong kind (a folder read as a file), and so on.                     |
+| `UNAVAILABLE`       | Another program has the file locked.                                                              |
+| `NATIVE_FAILURE`    | Anything else, including a cross-volume `move` whose original couldn't be removed after the copy. |
+| `TOO_LARGE`         | A read would exceed `maxBytes`.                                                                   |
+| `UNSUPPORTED`       | Called outside a Chain app, or `toTrash` where it isn't supported yet.                            |
 
 ## Not included
 
 - **No access outside grants**, and no way for the app to grant itself a folder.
 - **No `.gitignore` handling.** `skipFolders` is a plain list of names. What to skip is up to your app.
 - **No copy.** Read and write each file.
+- **No transcoding for playback.** `canPlay()` only reports; converting a file is up to your app.
 - **Watches don't survive a reload or restart.** Start them again.

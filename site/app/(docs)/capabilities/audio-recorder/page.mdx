@@ -1,0 +1,220 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Audio recorder',
+	description:
+		"desktop.audioRecorder: record the microphone, the computer's own sound, or both, to an audio file."
+};
+
+# Audio recorder
+
+<div className="lead">
+	Record the microphone, everything the computer is playing, or both mixed into one track. The
+	recording is written to disk as it runs, so a lecture or a call of any length ends up as one
+	stored audio file.
+</div>
+
+<PlatformSupport name="audio-recorder" />
+
+## Example
+
+First say why your app records, in its own `package.json`. Each value is the sentence the OS shows in its permission
+prompt.
+
+```json title="package.json"
+{
+	"chain": {
+		"permissions": {
+			"microphone": "Records the lectures and notes you choose to capture.",
+			"systemAudio": "Records the lectures and calls your computer plays."
+		}
+	}
+}
+```
+
+`microphone` covers the `"microphone"` source and `systemAudio` covers `"system"`. `"both"` needs the two.
+
+Then record. Here, a call: the computer's sound and the user's voice together, with a level meter, kept as a stored file.
+
+```ts title="src/lib/callRecording.ts"
+import { desktop, type ChainError, type FinishedRecording } from '@chain/sdk';
+
+export async function startCallRecording(drawLevel: (level: number) => void) {
+	const available = await desktop.audioRecorder.availability();
+	if (!available.both) {
+		showMessage("Recording calls isn't available on this computer.");
+		return false;
+	}
+
+	try {
+		const { microphone, bluetoothFallback } = await desktop.audioRecorder.start({
+			source: 'both',
+			avoidBluetoothMicrophone: true,
+			onLevel: drawLevel,
+			onMicrophoneChange: ({ microphone, previous }) =>
+				showMessage(`${previous.name} disconnected. Now recording from ${microphone.name}.`)
+		});
+		if (bluetoothFallback) showMessage(`Recording from ${microphone?.name} at call quality.`);
+		return true;
+	} catch (e) {
+		const error = e as ChainError;
+		if (error.code !== 'PERMISSION_DENIED') throw e;
+		showMessage(`${error.message} Allow it in System Settings, under Privacy & Security.`);
+		return false;
+	}
+}
+
+export async function finishCallRecording(): Promise<FinishedRecording> {
+	const recording = await desktop.audioRecorder.stop();
+	await desktop.storage.execute(
+		'INSERT INTO recordings (file_ref, mime_type, duration_ms) VALUES (?1, ?2, ?3)',
+		[recording.file, recording.mimeType, recording.durationMs]
+	);
+	return recording;
+}
+```
+
+Play the result with [Files](/capabilities/files/): `await desktop.files.url(recording.file)` gives a URL for
+`<audio src>`.
+
+## API
+
+<ContractSource name="audio-recorder" />
+
+### `availability()`
+
+Resolves with what can record here. `microphone`, `system` and `both` are `true` when this platform and OS version
+can record that source and your app declares its permission. It says nothing about whether the user has granted
+access: that's settled by `start()`.
+
+- `echoCancellation`, `noiseSuppression` and `autoGainControl` say whether those `start()` options do anything here.
+- `microphoneChoice` says whether `microphones()` lists inputs and `start()` can record from a chosen one.
+- On macOS, the microphone is available wherever an input device exists, and `system` and `both` need macOS 14.2 or
+  later. On Windows everything is `false` for now.
+
+### `microphones()`
+
+Resolves with the connected inputs, each as `{ id, name, transport, isDefault, sampleRate }`. `transport` is
+`"built-in"`, `"bluetooth"`, `"usb"` or `"other"`. An `id` stays the same across launches while the device exists.
+Where `microphoneChoice` is `false`, the list is empty.
+
+### `start(options)`
+
+Asks for any permission the OS hasn't been given an answer for yet, starts recording, and resolves with
+`{ microphone, bluetoothFallback }`: the microphone actually recording, which is absent for `"system"`. Only one
+recording runs at a time, across the whole app.
+
+- `source` is `"microphone"`, `"system"` or `"both"`.
+- `microphone` is an `id` from `microphones()`. The recording uses that device and the system's default input isn't
+  changed. Without it, the default input at the moment of `start()` is used.
+- `avoidBluetoothMicrophone` (default `false`) applies when you pass no `microphone` and the default input is a
+  Bluetooth headset's: the recording uses the built-in microphone instead, or else another input that isn't
+  Bluetooth. If only a Bluetooth input exists it's used anyway, and `bluetoothFallback` is `true`.
+- `onMicrophoneChange` is called when the recording moves to another microphone because its own disappeared.
+- `echoCancellation` (default `true`) applies to `"both"`. It removes the computer's sound that the microphone picks
+  up from the speakers.
+- `noiseSuppression` (default `false`) reduces steady background noise on the microphone.
+- `autoGainControl` (default `false`) brings a quiet or distant voice up to an even level, for `"microphone"`.
+- `onLevel` is called about ten times a second while recording, with a number from 0 to 1.
+
+An option that doesn't apply to the chosen source is ignored, so you can pass the same options whatever the source.
+
+### `pause()` and `resume()`
+
+`pause()` stops recording without ending the take, and `resume()` continues it. The paused span is left out of the
+file and of `durationMs`, and `onLevel` stops while paused. Pausing while paused, or resuming while recording, does
+nothing.
+
+### `stop()`
+
+Finishes the file and resolves with `{ file, mimeType, durationMs }`.
+
+- `file` is a [Files](/capabilities/files/) reference to an `.m4a`: AAC, mono, 64 kbps, at the input device's sample
+  rate. Delete it with `desktop.files.delete()` when you no longer need it.
+- `mimeType` is `"audio/mp4"`.
+- `durationMs` is the recorded time in milliseconds.
+
+### `cancel()`
+
+Stops and discards the take and its file. It does nothing when no recording is running.
+
+## Behavior
+
+- **Written as it records.** A three-hour recording never sits in memory, and takes about 0.5 MB a minute on disk.
+- **No file until `stop()`.** A failed or cancelled take leaves nothing in [Files](/capabilities/files/).
+- **A page load cancels the recording.** After a reload or a navigation, the page that could stop it is gone.
+- **The level suits a waveform.** `onLevel` reports the peak of the last tenth of a second on a dB scale: 0 is
+  −60 dBFS or quieter, 1 is full scale.
+
+### What `"system"` and `"both"` capture
+
+- Everything the computer plays, from every app, including your own app's sound. Playback isn't muted, so the user
+  keeps hearing it.
+- `"both"` balances the two sources automatically, so a quiet voice over a loud lecture stays audible, then mixes
+  them into one track.
+- `"microphone"` and `"system"` on their own are recorded as they arrive.
+
+### Echo cancellation
+
+Without headphones, the microphone also hears what the speakers play, so a `"both"` recording would hold the
+computer's sound twice. Echo cancellation removes it from the microphone before mixing.
+
+- It's on by default. Pass `echoCancellation: false` when the user wears headphones and there's no echo to remove.
+- It adapts on its own to the room, the volume and the speaker delay within the first seconds of sound. Some echo
+  can be heard until then, and briefly again after the volume changes or the laptop moves.
+- The user's own voice is kept, including over the computer's sound. A faint trace of echo can remain while both
+  talk at once.
+- It handles delays of up to about 0.2 s between the computer playing a sound and the microphone hearing it. Wireless
+  speakers can lag more, and then the echo isn't removed.
+
+### Bluetooth microphones
+
+Opening a Bluetooth headset's microphone switches the headset to its call profile: narrowband, mono sound, both for
+the recording and for everything the user hears. In `"both"`, the computer's sound is recorded at that low rate too.
+
+- `avoidBluetoothMicrophone: true` keeps the headset at full quality by recording from another microphone. With
+  headphones and the built-in microphone, `"both"` also has no echo at all.
+- An explicit `microphone` always wins: ask for a Bluetooth microphone by `id` and you get it.
+- Check `transport` on the microphone `start()` resolves with to warn the user about call quality.
+
+### While recording
+
+- **A newly connected microphone, or a new default input, doesn't move the take.** The device chosen at `start()`
+  keeps recording.
+- **If that microphone disappears,** the recording moves to another one, the built-in first, without a gap, and
+  `onMicrophoneChange` reports `{ microphone, previous, bluetoothFallback }`. The file keeps its sample rate.
+- **For `"system"`, a disappearing output device** moves the recording to the new default output, with no event.
+
+### Noise suppression and gain control
+
+Both act on the microphone only, and both are off by default.
+
+- `noiseSuppression` reduces steady noise such as fans, hum, hiss and air conditioning by about 15 dB. Sudden sounds
+  such as typing or a door aren't removed.
+- `autoGainControl` raises a quiet voice by up to about 18 dB, a little at a time. It raises the background noise
+  along with the voice, so turn on `noiseSuppression` with it.
+- In `"both"`, the microphone is always evened out against the computer's sound, so `autoGainControl` adds nothing
+  there.
+
+## Errors
+
+| Code                | When                                                                                                                                                                                                |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PERMISSION_DENIED` | The user refused microphone or computer-audio access, now or earlier. `message` names which. Point them to System Settings → Privacy & Security → Microphone, or → Screen & System Audio Recording. |
+| `UNSUPPORTED`       | Called outside a Chain app, on a platform or OS version without this source, or your app doesn't declare the source's permission. Check `availability()` first.                                     |
+| `UNAVAILABLE`       | `start()` while a recording is running; `pause()`, `resume()` or `stop()` with nothing recording; or `start()` with a `microphone` id that isn't connected.                                         |
+| `INVALID_ARGUMENT`  | `source` isn't one of the three.                                                                                                                                                                    |
+| `NATIVE_FAILURE`    | The device couldn't start, encoding failed (a full disk, for example), or nothing was recorded.                                                                                                     |
+
+## Not included
+
+- **No separate tracks.** One mixed track, with no rebalancing after recording.
+- **No per-app capture.** You can't record or leave out one particular app's sound, or pick the output device.
+- **No switching microphones mid-take.** Stop and start a new take. Only a disappearing microphone moves one.
+- **No processing of the computer's sound,** and no echo cancellation for `"microphone"` alone.
+- **No noise-suppression strength,** and no removal of sudden noises.
+- **Only AAC in an `.m4a`.** No other formats, and no video or screen capture.
+- **No recovery after a crash.** A take that isn't stopped is lost.
+
+For microphone-only recording in the webview, with the standard web APIs, see
+[Microphone](/capabilities/microphone/). That route also works where `availability()` reports `microphone: false`.

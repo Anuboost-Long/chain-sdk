@@ -53,12 +53,15 @@ apps/playground/node_modules/.bin/tauri icon asset/app-icon.svg --output asset/i
 The generator also produces mobile directories; only desktop files at the
 top level of `asset/icons/` are copied into the CLI's current desktop scaffold.
 
-The playground uses the same desktop files in `apps/playground/src-tauri/icons/`
-and an SVG copy at `apps/playground/public/chain.svg` for its browser favicon.
+The playground keeps no icon files of its own: `chain dev`/`build` copy the
+CLI's bundled icons (`packages/cli/asset/icons/`, synced from `asset/icons/`
+by `npm run sync-assets` in `packages/cli`) into its generated
+`.chain/native/icons/`. It has an SVG copy at
+`apps/playground/public/chain.svg` for its browser favicon.
 Its UI header imports `asset/app-icon.svg` directly, so it shares the artwork
 without embedding a second set of SVG paths. Superseded logo concepts and
 unused template logos have been removed.
-After regenerating, refresh these copies too. Existing initialized applications
+After regenerating, run that sync and refresh `chain.svg` too. Existing initialized applications
 keep their files; `chain init` never overwrites their branding.
 
 ## Files to check

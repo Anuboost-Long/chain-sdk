@@ -105,7 +105,14 @@ export type {
 	OrderBy,
 	Target
 } from './contracts/storage';
-export type { FilesApi, PickOptions, PickedFile, SaveOptions, SavedFile } from './contracts/files';
+export type {
+	FilesApi,
+	PickOptions,
+	PickedFile,
+	SaveOptions,
+	SaveStream,
+	SavedFile
+} from './contracts/files';
 export type {
 	FoldersApi,
 	FolderGrant,
@@ -355,6 +362,9 @@ export type {
 export type { CredentialsApi } from './contracts/credentials';
 export type {
 	SqlServerApi,
+	SqlServerAuthentication,
+	SqlServerAuthenticationMode,
+	SqlServerAuthenticationSupport,
 	SqlServerColumn,
 	SqlServerConnectionInfo,
 	SqlServerConnectionSettings,

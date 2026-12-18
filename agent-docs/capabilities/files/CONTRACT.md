@@ -213,10 +213,10 @@ code: "UNAVAILABLE" }` if a picker or save panel is already open.
   own references (e.g. mneme's `attachment` table); this capability only
   knows how to store and retrieve bytes by a reference it already handed
   out, not how to discover what's stored.
-- No streaming API — whole-file read/write only. Add a streaming variant
-  only when a real app hits an actual size/memory problem, not
-  speculatively.
-- No metadata (size, mime type, created-at) returned by any method — the
+- No streaming for stored files — `write`/`read` are whole-file. Only
+  `saveStream()` writes in pieces, to a location the user chose.
+- No metadata (mime type, created-at) returned by any method, and a size
+  only from `pick()` — the
   consuming app already tracks whatever metadata it needs (mneme's
   `attachment.mime_type` column, for instance) at the app level.
 - `open` has no "open with…" choice of app and no way to open a type

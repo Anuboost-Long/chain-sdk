@@ -1,0 +1,214 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Updates',
+	description:
+		'desktop.updates: let a built app update itself from a public feed, with signed downloads.'
+};
+
+# Updates
+
+<div className="lead">
+	Let your built app replace itself with a newer version from a public feed: check, download with
+	progress, then install and relaunch. Every step happens only when your app asks, and every update
+	is proved to come from you by a signature of your own.
+</div>
+
+<PlatformSupport name="updates" />
+
+## Setting it up
+
+1. **Make a signing key, once.**
+
+   ```bash
+   chain updates key ~/keys/my-app-updates.key
+   ```
+
+   The private key is written to that file and the public key is printed. The command refuses a path inside your
+   app's folder: the private key never belongs in the repository. Keep it, and its password if you gave one,
+   somewhere safe. If you lose it, copies of your app that are already installed can never update again.
+
+2. **Declare the feed and the public key in `package.json`.**
+
+   ```json title="package.json"
+   {
+   	"chain": {
+   		"updates": {
+   			"feed": "https://github.com/owner/app/releases/latest/download/latest.json",
+   			"publicKey": "dW50cnVzdGVkIGNvbW1lbnQ6…"
+   		}
+   	}
+   }
+   ```
+
+   `feed` is read anonymously, so a public GitHub release works and no token ships in your app. It must be `https`.
+   Plain `http` is accepted only for a loopback host, for local testing.
+
+3. **Build with the key.**
+
+   ```bash
+   CHAIN_UPDATE_KEY=~/keys/my-app-updates.key chain build --notes CHANGELOG.md
+   ```
+
+   `chain build` signs the build and writes the update files to `release-updates/`. See
+   [Signing updates](/cli/build/#signing-updates) for the variables and flags.
+
+4. **Publish.** Upload `latest.json` and the `.app.tar.gz` archives from `release-updates/` side by side, so the feed
+   URL in `package.json` serves `latest.json`. The feed points at each archive by its name, next to its own address.
+
+`release-updates/` holds, for each build:
+
+- `<Name>_<version>_<arch>.app.tar.gz`, the update itself (`aarch64`, `x86_64` or `universal`).
+- The same name with `.sig`, its signature. It's kept for reference; the feed carries it too.
+- `latest.json`, the feed. It describes every architecture built for the same version: build for Apple silicon, then
+  for Intel with `chain build --target x86_64-apple-darwin`, and the one feed covers both. Building a different
+  version starts the feed afresh.
+
+## Example
+
+A "Check for updates" flow that asks before each step:
+
+```ts title="src/lib/checkForUpdates.ts"
+import { desktop, type ChainError } from '@chain/sdk';
+
+type Prompts = {
+	confirm: (question: string) => Promise<boolean>;
+	notify: (message: string) => void;
+	setProgress: (fraction: number | null) => void;
+};
+
+export async function checkForUpdates({ confirm, notify, setProgress }: Prompts) {
+	const status = await desktop.updates.status();
+	if (!status.supported)
+		return notify(status.message ?? "This copy of the app can't update itself.");
+
+	try {
+		const update = await desktop.updates.check();
+		if (!update) return notify(`Version ${status.currentVersion} is the newest.`);
+		if (!(await confirm(`Download version ${update.version}?\n\n${update.notes ?? ''}`))) return;
+
+		const stopListening = desktop.updates.onProgress(({ downloaded, total }) =>
+			setProgress(total ? downloaded / total : null)
+		);
+		try {
+			await desktop.updates.download();
+		} finally {
+			stopListening();
+		}
+
+		if (await confirm('Restart now to finish updating? Unsaved work will be lost.')) {
+			await desktop.updates.installAndRelaunch();
+		} else {
+			notify('The update will be installed when you quit.');
+		}
+	} catch (e) {
+		const error = e as ChainError;
+		notify(
+			error.code === 'INTEGRITY_FAILED'
+				? "The update couldn't be verified, so it wasn't installed."
+				: `Couldn't update: ${error.message}`
+		);
+	}
+}
+```
+
+## API
+
+<ContractSource name="updates" />
+
+### `status()`
+
+Resolves with whether this run of the app can update itself. It never rejects.
+
+- `supported` is `false` when updating isn't possible, with a `reason` and a plain `message` you can show.
+- `currentVersion` is the running app's version.
+- `downloaded` is the version of a downloaded update that's waiting to be installed, when there is one.
+
+The reasons:
+
+| `reason`               | Meaning                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `not-configured`       | `package.json` has no `"chain.updates"`.                                                                                  |
+| `dev-build`            | The app is running under `chain dev`. There's no built app to replace.                                                    |
+| `read-only`            | This user can't replace the app where it is: installed by another account, for example, or run from a mounted disk image. |
+| `unsupported-platform` | Not built for this OS yet. Windows and Linux today.                                                                       |
+
+When `supported` is `false`, every other method rejects with `UNSUPPORTED` and the same message.
+
+### `check()`
+
+Fetches the feed and resolves with `{ version, date, notes }` when it offers a version newer than the running one for
+this computer's architecture, or `null` when the running version is the newest. It never downloads the update.
+
+`date` is ISO 8601 and `notes` is the release notes as the feed has them, often Markdown. Both are set only when the
+feed gives them.
+
+### `download()`
+
+Downloads the update the last `check()` found, and verifies its signature against your app's public key before
+resolving. Nothing is installed. The verified update waits until `installAndRelaunch()`, or until the app quits.
+
+### `installAndRelaunch()`
+
+Replaces the app with the downloaded update and starts the new version. When it works, the promise doesn't resolve:
+the app's windows close and everything it runs stops, as on quit. Warn the user first.
+
+### `onProgress(listener)`
+
+Calls `listener` with `{ downloaded, total }` while `download()` runs. `downloaded` is the bytes so far and `total` is
+`null` when the server doesn't say. It returns a function that stops listening.
+
+## Behavior
+
+- **Nothing happens on its own.** Chain never checks, downloads or restarts unless your app calls the method.
+- **A downloaded update installs on quit.** When the user quits the app normally while a verified update waits, Chain
+  installs it on the way out, and the next launch is the new version. A crash or a forced quit installs nothing.
+- **The signature is yours, not the OS's.** It's independent of code signing, so updating works the same whether the
+  app is ad-hoc signed or signed with a certificate.
+- **Downgrades by a tampered feed are refused.** The signature names the version it was made for. An update whose
+  signed version differs from the feed's is rejected, so an older genuine release can't be passed
+  off as newer.
+- **The swap is all or nothing.** At every moment either the old app or the new one is in place, never neither and
+  never half of one. If the swap fails, the running app is still installed and unchanged.
+- **No administrator prompt.** When the user can't replace the app where it's installed, `status()` reports
+  `read-only` instead of asking for a password.
+
+### Permissions after an update on macOS
+
+macOS remembers a permission, such as the microphone, controlling another app, or access to Documents, for an app's
+code-signing identity, not its name.
+
+| After an update, the app…                                            | Ad-hoc signed (the default) | Signed with the same certificate |
+| -------------------------------------------------------------------- | --------------------------- | -------------------------------- |
+| keeps microphone, automation, and files and folders permissions      | No, macOS asks again        | Yes, no prompts                  |
+| keeps folders the user picked with [Folders](/capabilities/folders/) | Yes                         | Yes                              |
+| opens without an "unidentified developer" prompt                     | Yes                         | Yes                              |
+
+- **Ad-hoc signing ties the identity to the exact build,** so each update is a new app to macOS and each permission
+  prompt shows once more. Nothing your app does at runtime changes this.
+- **Signing with the same certificate every time keeps them.** A self-signed code-signing certificate is enough; no
+  Apple Developer membership is needed. Set `CHAIN_SIGNING_IDENTITY` to its name when running `chain build`. Keep
+  and back up the certificate like the update key: a new certificate is a new identity, so every permission is asked
+  for once more.
+- **Changing how the app is signed asks once.** Moving from ad-hoc to a certificate, or later to a Developer ID, asks
+  for each permission once after that update.
+- **The first download is still quarantined.** A copy downloaded in a browser needs "Open Anyway" on first launch,
+  like any app that isn't notarized. Updates installed by Chain open straight away.
+
+## Errors
+
+| Code               | When                                                                                                                                                     |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UNSUPPORTED`      | Updating isn't possible for this run. `status()` says why; show its `message`.                                                                           |
+| `NOT_FOUND`        | `download()` was called before a `check()` found an update, or `installAndRelaunch()` before a `download()`.                                             |
+| `UNAVAILABLE`      | There's no network, the feed can't be reached or isn't a valid feed, the download failed, or there isn't enough disk space to unpack. Try again later.   |
+| `INTEGRITY_FAILED` | The update's signature doesn't verify: the file didn't come from the key's owner, or was changed. Don't retry automatically; the update isn't installed. |
+| `NATIVE_FAILURE`   | Anything else, including a failed swap in `installAndRelaunch()`. The running app is still installed and unchanged.                                      |
+
+## Not included
+
+- **No updating on its own:** no schedule, and no background download or install without being asked.
+- **No delta updates, release channels, staged rollouts or rollback.**
+- **No hosting or publishing** of the feed. You upload the files.
+- **No Developer ID signing or notarizing.** Those are separate, and updates don't need them.
+- **No administrator password prompt** to replace an app this user can't write to.

@@ -1,0 +1,482 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Browser view',
+	description:
+		"desktop.browserView: show other websites inside your app's window, with navigation decided by your app."
+};
+
+# Browser view
+
+<div className="lead">
+	Show other websites inside your app's own window: a browser tab's content area, or a preview pane
+	for a dev server. You place and size each view as part of your layout, and decide what happens
+	when its page navigates or asks for a new window.
+</div>
+
+<PlatformSupport name="browser-view" />
+
+## Example
+
+One tab of an in-app browser. The view sits over a placeholder element and follows it when the layout changes. Links
+the user Command-clicks, and windows the page asks for, become new tabs.
+
+```tsx title="src/components/WebTab.tsx"
+import { desktop, type BrowserViewState } from '@chain/sdk';
+import { useEffect, useRef, useState } from 'react';
+
+type WebTabProps = Readonly<{
+	url: string;
+	active: boolean;
+	onOpenTab: (url: string) => void;
+}>;
+
+export function WebTab({ url, active, onOpenTab }: WebTabProps) {
+	const host = useRef<HTMLDivElement>(null);
+	const [viewId, setViewId] = useState<string>();
+	const [state, setState] = useState<BrowserViewState>();
+
+	useEffect(() => {
+		const element = host.current;
+		if (!element) return;
+
+		let id: string | undefined;
+		let unmounted = false;
+
+		const follow = new ResizeObserver(() => {
+			if (id) void desktop.browserView.setBounds(id, element.getBoundingClientRect());
+		});
+		const subscriptions = [
+			desktop.browserView.onState((next) => {
+				if (next.id === id) setState(next);
+			}),
+			desktop.browserView.onNavigationRequest((request) => {
+				if (request.id !== id) return;
+				const newTab = request.modifiers.meta || request.button === 'middle';
+				if (newTab) onOpenTab(request.url);
+				void desktop.browserView.answer(request.requestId, !newTab);
+			}),
+			desktop.browserView.onNewWindow((request) => {
+				if (request.id === id) onOpenTab(request.url);
+			})
+		];
+
+		desktop.browserView
+			.create({
+				url,
+				session: 'web',
+				bounds: element.getBoundingClientRect(),
+				decideNavigation: true
+			})
+			.then((created) => {
+				if (unmounted) return desktop.browserView.close(created);
+				id = created;
+				setViewId(created);
+				follow.observe(element);
+			})
+			.catch(() => setViewId(undefined)); // e.g. UNSUPPORTED where views aren't available
+
+		return () => {
+			unmounted = true;
+			follow.disconnect();
+			subscriptions.forEach((stop) => stop());
+			if (id) void desktop.browserView.close(id);
+		};
+	}, [url, onOpenTab]);
+
+	useEffect(() => {
+		if (viewId) void desktop.browserView.setVisible(viewId, active);
+	}, [viewId, active]);
+
+	return (
+		<section hidden={!active}>
+			<header>
+				<button
+					disabled={!state?.canGoBack}
+					onClick={() => viewId && desktop.browserView.back(viewId)}
+				>
+					Back
+				</button>
+				<span>{state?.loading ? 'Loading…' : state?.title}</span>
+			</header>
+			<div ref={host} style={{ height: '100%' }} />
+		</section>
+	);
+}
+```
+
+### Showing an app panel over a view
+
+A view always draws above your page. To show a small panel of your own over it, such as a popover or a right-click
+menu, cut the panel's box out of the view. The site stays live around it.
+
+```ts
+const panel = popover.getBoundingClientRect();
+await desktop.browserView.setCutouts(id, [
+	{ x: panel.x, y: panel.y, width: panel.width, height: panel.height, radius: 12 }
+]);
+
+// When the panel closes
+await desktop.browserView.setCutouts(id, []);
+```
+
+### Blocking requests and running a script
+
+Rules and scripts belong to a session, so they apply to every view on it:
+
+```ts
+await desktop.browserView.setRules({
+	session: 'web',
+	id: 'trackers',
+	rules: [
+		{
+			trigger: { urlFilter: '^https?://tracker.example/', loadType: ['third-party'] },
+			action: { type: 'block' }
+		},
+		{
+			trigger: { urlFilter: '.*', ifDomain: ['*news.example'] },
+			action: { type: 'css-display-none', selector: '.ad-banner' }
+		}
+	]
+});
+```
+
+## API
+
+<ContractSource name="browser-view" />
+
+### `availability()`
+
+Resolves with which parts of an embedded view work on this computer. It never rejects. When `available` is `false`,
+every other flag is `false` too and `create()` rejects `UNSUPPORTED`. That's the case outside a Chain app, on macOS
+before 14, and on Windows and Linux today.
+
+Each flag names the option or method it covers, so check the flag before relying on one: `floating` before a
+floating view, `pictureInPicture` before `allowPictureInPicture`, `rules` before `setRules()`.
+
+| Flag                 | Covers                                                  |
+| -------------------- | ------------------------------------------------------- |
+| `decideNavigation`   | The `decideNavigation` option and held navigations.     |
+| `loadFailureReasons` | `onLoadFailed` giving a `reason` other than `other`.    |
+| `crashes`            | `onCrash`.                                              |
+| `inputDetails`       | `modifiers` and `button` on a navigation.               |
+| `inputAge`           | `inputAgeMs` on a navigation.                           |
+| `fullscreen`         | `allowFullscreen`.                                      |
+| `swipeNavigation`    | Swipe to go back and forward.                           |
+| `inspectable`        | The `inspectable` option.                               |
+| `pictureInPicture`   | `allowPictureInPicture`.                                |
+| `rules`              | `setRules()` and `removeRules()`.                       |
+| `pageScripts`        | `setScript()`, `removeScript()` and `handleMessages()`. |
+| `runInFrames`        | `runInFrames()`.                                        |
+| `floating`           | The `floating` option and `onClose`.                    |
+| `cutouts`            | `setCutouts()`.                                         |
+
+### `create(options)` and `close(id)`
+
+`create` places a view in the window of the page that called it and starts loading `url`. It resolves with the
+view's id once the view is placed; the first load is still under way. Ids are unique for the app's lifetime and
+never reused.
+
+- `url` is any address a view may show: usually `http` or `https`, or `about:blank` for an empty tab.
+- `session` names the cookie and site-storage store the view uses (1–100 characters).
+- Give exactly one of `bounds`, to place the view in your window, and `floating`, to give it a
+  [small window of its own](#floating-views).
+- `visible: false` creates it hidden.
+
+These settings are fixed for the view's life, and all default to `false`:
+
+- `decideNavigation` holds every navigation the page starts until your app answers. See
+  `onNavigationRequest` below.
+- `allowFullscreen` lets a page take an element full screen, such as a video player. Off, the page sees full screen
+  as unavailable.
+- `allowPictureInPicture` lets a page's video float out with `requestPictureInPicture()`. Off, every call fails.
+- `swipeNavigation` makes a two-finger horizontal swipe go back and forward through the view's history, with the
+  engine's own animation. With `decideNavigation`, these moves are held too, with `kind: "history"`.
+- `inspectable` lets Web Inspector reach the view, through Inspect Element in its right-click menu.
+
+`close(id)` removes the view and ends its page. Navigation requests still waiting for an answer are refused. It does
+nothing for an id that's already closed.
+
+### `setBounds(id, bounds)` and `setVisible(id, visible)`
+
+`setBounds` moves and resizes a view. `bounds` are in your page's CSS pixels, relative to its viewport: exactly what
+`element.getBoundingClientRect()` returns. Chain accounts for page zoom. A width or height of 0 is allowed and shows
+nothing. It rejects `INVALID_ARGUMENT` for a floating view, which the user sizes and moves.
+
+`setVisible` hides or shows a view. A hidden view keeps its page, history and scroll position.
+
+### `setCutouts(id, cutouts)`
+
+Sets the boxes where the view lets your own page through. Inside a cutout the view draws nothing, and clicks,
+scrolling and the pointer go to your page. Everywhere else the site stays visible and live: still playing, never
+resized or reloaded.
+
+- `cutouts` replaces the view's previous ones. `[]` removes them all.
+- They use the same coordinates as `bounds`: pass the panel's own `getBoundingClientRect()`. A cutout may reach past
+  the view; only the overlap counts.
+- `radius` rounds the corners, in CSS pixels, to match a rounded panel. It defaults to 0 and is capped at half the
+  box's shorter side.
+- Cutouts are kept across `setBounds()` and while the view is hidden.
+
+### `load(id, url)`, `back(id)`, `forward(id)`, `reload(id)` and `stop(id)`
+
+Navigate the view on your app's behalf. These are never held for `answer()`.
+
+- `load` goes to `url`. It rejects `INVALID_ARGUMENT` for an address a view may not show.
+- `back` and `forward` do nothing when there's nowhere to go.
+- `reload` loads the page again. After `onCrash`, it loads the last address shown.
+- `stop` stops a load in progress.
+
+### `state(id)` and `onState(listener)`
+
+`state(id)` resolves with `{ id, url, title, loading, canGoBack, canGoForward }`.
+
+`onState` calls your listener with the whole state whenever any of it changes, for any view. Keep the latest per id.
+It returns a function that stops listening.
+
+- `url` is the address being loaded or shown. It changes as soon as a load starts, like a browser's address bar, and
+  on redirects and in-page navigation. If a load fails it goes back to the page still shown.
+- `title` empties while a new page loads.
+
+### `onLoadFailed(listener)`, `onCrash(listener)` and `onClose(listener)`
+
+`onLoadFailed` reports that a view's page failed to load, with `{ id, url, reason, description, nativeCode,
+nativeDomain }`. Turn `reason` into your own message:
+
+| `reason`              | Meaning                                                                 |
+| --------------------- | ----------------------------------------------------------------------- |
+| `offline`             | The computer isn't connected to a network.                              |
+| `host-not-found`      | The site's name doesn't resolve.                                        |
+| `unreachable`         | The server didn't answer, refused, timed out or dropped the connection. |
+| `insecure-connection` | The certificate or secure connection couldn't be trusted.               |
+| `blocked`             | The OS refused the address, or one of your rules blocked the page.      |
+| `other`               | Anything else.                                                          |
+
+`description` is the engine's own wording, for logs and not for showing as it is. `nativeCode` and `nativeDomain`
+differ by OS and are for debugging only: never branch on them. A load that was interrupted instead of failing (by
+`stop()`, a newer navigation, or a refused navigation) isn't reported, and neither is a nested frame's failure.
+
+`onCrash` reports that a view's page process ended, with `{ id, url }`. The view stays in place showing nothing until
+you call `reload()` or `load()`.
+
+`onClose` reports that the user closed a floating view's window, with `{ id }`. The view is already closed by then.
+Your own `close(id)` doesn't fire it.
+
+Each returns a function that stops listening.
+
+### `onNavigationRequest(listener)` and `answer(requestId, allow)`
+
+Only for views created with `decideNavigation: true`. Every attempt by the page to go to another address is held
+before it starts and reported to `onNavigationRequest`, until you call `answer(requestId, allow)`.
+
+- **Held:** links, form submissions, script that sets the location, a nested frame trying to change the whole view's
+  page, swipe and keyboard history moves, and Back, Forward and Reload from the view's right-click menu.
+- **Not held:** your own `load`, `back`, `forward`, `reload` and `stop`, server redirects of a navigation you already
+  allowed, and a nested frame navigating only itself.
+
+Each request has the destination `url`, a `kind` (`link`, `form`, `history`, `reload` or `other`) and the initiator
+fields described under `onNewWindow`. Answer `true` to let it go ahead. Answer `false` to leave the view where it
+was, which is how you send the user somewhere else instead, like a new tab of your own.
+
+A request not answered within 10 seconds is refused. Answering a request that's already answered, expired or unknown
+does nothing.
+
+### `onNewWindow(listener)`
+
+A page calling `window.open()`, or a link with `target="_blank"`, never opens anything on its own. The view stays as
+it is and your listener gets `{ id, url, features }` plus the initiator fields, so you can open a new view, hand the
+address to the system browser, or ignore it. `features` holds what the page asked for in `window.open()`; a field is
+absent when the page didn't say.
+
+The initiator fields, on both this and `onNavigationRequest`, tell you who or what started it:
+
+- `sourceUrl` is the document that started it, empty when the engine doesn't say. `fromMainFrame` is whether that's
+  the view's own page or a nested frame.
+- `modifiers` (`shift`, `control`, `alt`, `meta`) and `button` (`primary`, `middle`, `secondary`, or `null` when it
+  wasn't a click) describe the click or key press. Chain doesn't interpret them: a Command-click on a link arrives as
+  an ordinary request with `meta: true`, and your app decides what that means.
+- `inputAgeMs` is the time since the last real click or key press inside this view, or `null` when there's been
+  none. Pointer movement and scrolling don't count, and a page can't fake it. Use it to tell a click that opened
+  something apart from a page redirecting itself on a timer.
+
+A window opened with no address yet is reported once it gets its first real address, or dropped after 10 seconds
+with nothing reported.
+
+### `setRules(list)` and `removeRules(options)`
+
+`setRules` adds a rule list to a session, or replaces the one with the same `id`. A list is an ordered array of
+`{ trigger, action }` rules. It resolves once the list is in place, and every view on the session uses it from its
+next load. `removeRules({ session, id })` takes a list away the same way, and does nothing for a list that isn't
+set.
+
+A rule applies when every field given in its `trigger` matches:
+
+- `urlFilter` (required) is a regular expression matched against the request's full URL. Supported: `.`, `*`, `+`,
+  `?`, character ranges like `[a-z]`, the `^` and `$` anchors, and `(…)` groups. Alternation with a vertical bar,
+  counted repeats in braces, and backreferences aren't supported.
+- `urlFilterIsCaseSensitive` defaults to `false`.
+- `resourceType` is any of `document`, `image`, `style-sheet`, `script`, `font`, `media`, `svg-document`, `popup`,
+  `ping`, `fetch`, `websocket` and `other`. All types when absent.
+- `loadType` is `first-party` or `third-party`, relative to the view's page. Both when absent.
+- At most one of `ifDomain`, `unlessDomain`, `ifTopUrl` and `unlessTopUrl` limits the rule to certain pages. The
+  domain pair matches the host of the view's page, and a leading `*` includes subdomains (`*example.com`). The
+  top-URL pair takes regular expressions on that page's URL. All four are about the view's page, never a nested
+  frame's own address.
+
+The `action.type` says what happens:
+
+| Type                    | Effect                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------ |
+| `block`                 | The request is never sent. This works on a page's main document too.           |
+| `block-cookies`         | The request is sent without cookies.                                           |
+| `css-display-none`      | Hides the elements matching `selector` on the pages the trigger matches.       |
+| `ignore-previous-rules` | An exception: earlier rules in the same list stop applying to what it matches. |
+| `make-https`            | Loads `http` as `https`.                                                       |
+
+- Rules apply to everything a page loads (its document, nested frames, scripts, images, fetches, media and
+  websockets) before the request is sent. Your app isn't asked per request.
+- Lists with different ids all apply. An exception in one list doesn't undo another list's rules.
+- One list holds at most 150,000 rules. Split bigger sets into several lists.
+- Large lists take time to prepare the first time. On a recent Mac: about a second for 100,000 plain host rules, and up to tens of
+  seconds for as many pattern-heavy ones. Chain keeps the prepared list, so setting the same rules again, in this
+  launch or a later one, is much faster. Any change prepares it afresh.
+- Keep `ifTopUrl` and `unlessTopUrl` off rules that don't need them, because each one makes a large list much slower
+  to prepare. To never block the page's own document, end the list with one rule instead:
+  `{ urlFilter: ".*", resourceType: ["document"], loadType: ["first-party"] }` with `ignore-previous-rules`.
+
+### `setScript(script)` and `removeScript(options)`
+
+`setScript` adds a script to a session, or replaces the one with the same `id`. Every view on the session runs it
+from its next load. `removeScript({ session, id })` takes it away, and does nothing for a script that isn't set.
+
+`source` runs as it is in every frame of every page on the session, nested and cross-origin frames included, before
+the page's own scripts. It runs in the page's own JavaScript world, so it can patch the page's globals.
+
+- It runs again for every new document: each navigation and each frame load. In-page navigation doesn't start a new
+  document, so a script that cares watches for it itself.
+- Scripts run in the order they were first set.
+- The page's Content Security Policy doesn't apply to them.
+- Because the script shares the page's world, the page can see and tamper with whatever it defines. Don't trust
+  anything it sends back.
+
+### `handleMessages(handler)`
+
+Answers messages from pages. In every frame of every view, Chain defines `chainBrowserView.ask(message)`, which
+sends a JSON-serialisable `message` to your app and returns a promise of the answer. `handleMessages` sets the
+function that answers: it's called with `{ id, frame, message }`, and what it returns (awaited, as JSON) goes back
+to the page. It returns a function that removes the handler.
+
+```ts
+// In a session script
+const hide = await chainBrowserView.ask({ type: 'selectors', host: location.hostname });
+
+// In your app
+desktop.browserView.handleMessages(({ frame, message }) => selectorsFor(frame.url, message));
+```
+
+- There's one handler for the app. Calling `handleMessages()` again replaces it.
+- `id` (the view) and `frame` (`url`, `mainFrame`) come from the engine and can be relied on.
+- **`message` can't.** Any page can call `ask()` itself, so treat it as untrusted input and only answer with what
+  any page may know.
+- In the page, the promise rejects when there's no handler, the handler throws, its answer isn't JSON, no answer
+  comes within 10 seconds, or the view closes first.
+
+### `runInFrames(id, body)`
+
+Runs `body` in the view's page and every nested frame, cross-origin included, and resolves with one result per
+frame, the main frame first. `body` is the body of an async function, so it may `await` and `return` a value. Each
+result is `{ frame, value }` with the awaited return as JSON, or `{ frame, error }` when it threw or the frame went
+away.
+
+```ts
+const results = await desktop.browserView.runInFrames(
+	id,
+	`
+	const video = [...document.querySelectorAll('video')].find((v) => !v.paused);
+	if (!video) return 'none';
+	await video.requestPictureInPicture();
+	return 'entered';
+`
+);
+```
+
+- It runs in a world of Chain's own, not the page's. It sees the same DOM, but the page can't see or change its
+  variables, and it can't see the page scripts' variables or `chainBrowserView`.
+- It runs as if the user had just clicked, which is what `requestPictureInPicture()` and other click-only web APIs
+  need. Like a real click, that lapses, so a timer the script starts doesn't get it.
+- A frame created after the call isn't included.
+
+## Behavior
+
+- **A view belongs to the page that created it.** It closes on `close(id)`, when its window closes, and when that
+  page reloads or navigates away, so a reloaded app never inherits views it can't see.
+- **Chain doesn't follow your element.** When the layout changes, call `setBounds()` again, typically from a
+  `ResizeObserver`. The same goes for cutouts: call `setCutouts()` again when the panel moves, and with `[]` when it
+  closes.
+- **A view is drawn above your page.** No menu, popover or dialog of yours can show over it except through a
+  cutout. Hide the view while something covers most of it, like a full dialog. Views created later are above earlier
+  ones.
+- **Keep every tab's view alive and show only the current one.** A hidden view keeps its page, history and scroll
+  position.
+- **Under a cutout your page shows whatever it draws there.** A panel's shadow or translucent background outside the
+  box shows your page, not the site. Include the shadow in the box, or keep panels opaque with a border.
+- **A click in a view gives it keyboard focus.** Key presses then go to its page, not yours, so shortcuts that must
+  always work belong in the app menu. A panel over a view that takes typing focuses its own field.
+- **Sessions are persistent and separate.** A session's cookies and site storage are kept between launches, apart
+  from your app's own page and from every other session. Views sharing a name share sign-ins.
+- **The same name is the same session in [Browser](/capabilities/browser/).**
+  `desktop.browser.clearSession({ session })` signs every view on that session out as well; open views keep their
+  page until reloaded.
+- **A view only shows web addresses.** `http`, `https`, `about:`, `data:` and `blob:`, and never your app's own
+  pages. Other `localhost` ports are allowed, so a dev server's preview works. A forbidden address in `create()` or
+  `load()` rejects; a page's own attempt is quietly refused.
+- **Pages in a view can't reach your app.** They never get Chain's APIs and can't create views of their own.
+- **Permissions are always refused.** Camera, microphone, location, notifications and every other permission a page
+  may request are refused for every site, with no prompt. Copying to the clipboard on a click works; reading it
+  doesn't.
+- **The right-click menu is the engine's own, minus what a view can't do.** Items that open a new window or
+  download are removed.
+- **Rules and scripts aren't remembered between launches.** Set them again at startup. They apply to every view on
+  the session, open now or created later, and to no other session or your app's own page.
+- **You aren't told when a rule blocks something,** except that a blocked page document fails its load with
+  `onLoadFailed` and `reason: "blocked"`.
+
+### Floating views
+
+With `floating` instead of `bounds`, the view gets a small window of its own that stays above every app, such as a
+page kept on screen next to the editor that's changing it. It's a view like any other, with the same session,
+history, navigation, rules and scripts.
+
+- The window opens centered on your app window's screen at `width` × `height` in points (480 × 320 by default), and the user
+  can resize it down to `minWidth` × `minHeight` (240 × 160 by default). It can't be maximised or made full screen.
+- Its title is `title`, or the page's own title without one. It has no toolbar.
+- It stays above other apps' windows, on every desktop and over full-screen apps, until closed. Clicking it doesn't
+  bring your app's window forward.
+- Its page keeps running while the window isn't focused.
+- `setVisible(id, false)` hides the window and `true` shows it again.
+- `setBounds()` and `setCutouts()` reject `INVALID_ARGUMENT` for it.
+
+## Errors
+
+| Code               | When                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `UNSUPPORTED`      | Views aren't available here, or `floating` was asked for where `availability().floating` is `false`. Check `availability()` first.                                                                                                                                                                                                                                                                   |
+| `INVALID_ARGUMENT` | An address a view may not show; a bad session name; bounds or a cutout that aren't finite or have a negative size or `radius`; both or neither of `bounds` and `floating`; floating sizes that aren't positive; `setBounds()` or `setCutouts()` on a floating view; or a rule list with an empty `id`, no rules, or a rule outside the supported subset. For a bad rule the message names its index. |
+| `NOT_FOUND`        | A view id that doesn't exist or is already closed. `close()` is the exception: it does nothing.                                                                                                                                                                                                                                                                                                      |
+| `NATIVE_FAILURE`   | Anything else.                                                                                                                                                                                                                                                                                                                                                                                       |
+
+## Not included
+
+- **No per-request callback to your app,** and no rewriting requests, response headers or bodies. Rules are
+  declarative. There's no count of blocked requests.
+- **No per-site permission decisions** and no permission prompts. Pages' `alert`, `confirm` and `prompt` dialogs are
+  dismissed without showing: `confirm` answers `false` and `prompt` answers `null`.
+- **No downloads.** A link or response that would download does nothing.
+- **No real window handle for pages.** A window a page asks for has no `window.opener`, and the page that asked
+  can't script it.
+- **No drawing over a view** except through cutouts, no view that follows an element by itself, and no still image
+  of a view's page.
+- **No find-in-page, printing or zoom** of a view's page, and no opening the inspector from code.
+- **No toolbar or placement control for floating views.** For a separate browser window with a toolbar, see
+  [Browser](/capabilities/browser/).
+- **No browsing policy.** Which popups to allow, how to show errors, history and tabs are all your app's code.

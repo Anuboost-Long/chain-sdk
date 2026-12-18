@@ -47,27 +47,30 @@ password.
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
 const { available } = await desktop.browser.availability();
 
 const stopButtons = desktop.browser.onButton(async ({ id, url, title }) => {
-  if (id === "done") return desktop.browser.close();
-  const page = await desktop.browser.read(); // { url, title, html, frames, unreadableFrames }
-  const picture = await desktop.browser.fetch(new URL("/logo.png", page.url).href);
-  // picture.bytes, picture.contentType
+	if (id === 'done') return desktop.browser.close();
+	const page = await desktop.browser.read(); // { url, title, html, frames, unreadableFrames }
+	const picture = await desktop.browser.fetch(new URL('/logo.png', page.url).href);
+	// picture.bytes, picture.contentType
 });
 desktop.browser.onNavigate(({ url, title }) => {});
 desktop.browser.onClose(({ reason }) => {}); // "user" | "app"
 
 await desktop.browser.open({
-  url: "https://canvas.school.edu",
-  buttons: [
-    { id: "import", label: "Import this page" },
-    { id: "done", label: "Done" }
-  ]
+	url: 'https://canvas.school.edu',
+	buttons: [
+		{ id: 'import', label: 'Import this page' },
+		{ id: 'done', label: 'Done' }
+	]
 });
-await desktop.browser.setButtons([{ id: "import", label: "Import this page", enabled: false }, { id: "done", label: "Done" }]);
+await desktop.browser.setButtons([
+	{ id: 'import', label: 'Import this page', enabled: false },
+	{ id: 'done', label: 'Done' }
+]);
 await desktop.browser.clearSession(); // Sign out
 ```
 
@@ -79,8 +82,7 @@ apart. Full semantics, defaults and errors: `CONTRACT.md`.
 - `capabilities/browser/contract.ts` — the TypeScript contract.
 - `packages/sdk/src/browser.ts` — SDK wrapper: error prefixes,
   `HTTP_ERROR` for fetch, synchronous unsubscribe.
-- `packages/cli/templates/browser.rs` (mirrored by hand in
-  `apps/playground/src-tauri/src/browser.rs`) — the window, webviews,
+- `packages/cli/templates/browser.rs` — the window, webviews,
   popups, toolbar scheme handler and commands. Registered in
   `templates/lib.rs` (`.manage`, `.register_uri_scheme_protocol`,
   `generate_handler!`); tracked by `chain update` like `dev_inspector.rs`.

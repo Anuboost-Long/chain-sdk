@@ -67,7 +67,7 @@ since output/exit are purely outbound; the only inbound call is
 `kill()`), but with one subtle correctness requirement: **the process
 id is generated client-side** (`packages/sdk/src/process-runner.ts`),
 not handed back from native, specifically so the JS listener for that
-id can be registered *before* the native spawn ever happens. A fast
+id can be registered _before_ the native spawn ever happens. A fast
 process (spawn → print → exit) can finish within a single IPC round
 trip; if native generated the id, that output could already have fired
 — and been lost — before JS ever learned the id to listen for it.
@@ -83,53 +83,67 @@ on that and on the deliberate absence of any executable allowlist.
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
 const handle = await desktop.processRunner.run(
-  "claude",
-  ["-p", userMessage, "--resume", sessionId, "--output-format", "stream-json"],
-  (chunk) => {
-    // chunk: { stream: "stdout" | "stderr", data: string }
-    // Not line-buffered — accumulate and split on "\n" yourself if you
-    // need discrete lines/JSON objects.
-  }
+	'claude',
+	['-p', userMessage, '--resume', sessionId, '--output-format', 'stream-json'],
+	(chunk) => {
+		// chunk: { stream: "stdout" | "stderr", data: string }
+		// Not line-buffered — accumulate and split on "\n" yourself if you
+		// need discrete lines/JSON objects.
+	}
 );
 
 const exit = await handle.exited; // { code: number | null; killed: boolean }
 
 // Input too large for argv (a whole course's content, say) goes on stdin:
 // written once, then closed so the child sees EOF.
-await desktop.processRunner.run("claude", ["-p", task], onOutput, { stdin: courseText });
+await desktop.processRunner.run('claude', ['-p', task], onOutput, { stdin: courseText });
 
 // A desktop.files reference becomes one argv element: that managed
 // file's absolute path, resolved natively — JS never sees it. Unknown
 // references reject NOT_FOUND before anything spawns.
-const image = await desktop.files.write(pngBytes, { extension: "png" });
-await desktop.processRunner.run("codex", ["exec", "-i", { fileReference: image }, prompt], onOutput);
+const image = await desktop.files.write(pngBytes, { extension: 'png' });
+await desktop.processRunner.run(
+	'codex',
+	['exec', '-i', { fileReference: image }, prompt],
+	onOutput
+);
 
 // To stop it early (e.g. a chat UI's "stop generating" button). This
 // stops everything it started too, and resolves once all of it is gone:
 await handle.kill();
 
 // In a project folder the user granted (desktop.folders), with extra env:
-const install = await desktop.processRunner.run("npm", ["install"], onOutput, {
-  cwd: project.path,
-  env: { PORT: "5174" }
+const install = await desktop.processRunner.run('npm', ['install'], onOutput, {
+	cwd: project.path,
+	env: { PORT: '5174' }
 });
 
 // Answering a prompt while it runs:
-const scaffold = await desktop.processRunner.run("npx", ["create-vite", "app"], (chunk) => {
-  if (chunk.data.includes("(y/N)")) void scaffold.write("y\n");
-}, { cwd: project.path, keepStdinOpen: true });
+const scaffold = await desktop.processRunner.run(
+	'npx',
+	['create-vite', 'app'],
+	(chunk) => {
+		if (chunk.data.includes('(y/N)')) void scaffold.write('y\n');
+	},
+	{ cwd: project.path, keepStdinOpen: true }
+);
 ```
 
 A program that frames its output by byte count (a language server over
 stdio: `Content-Length` headers) reads it as raw bytes instead of text:
 
 ```ts
-const server = await desktop.processRunner.run("tailwindcss-language-server", ["--stdio"], (chunk) => {
-  // chunk.data is a Uint8Array: exactly the bytes read, nothing decoded
-}, { output: "bytes", keepStdinOpen: true });
+const server = await desktop.processRunner.run(
+	'tailwindcss-language-server',
+	['--stdio'],
+	(chunk) => {
+		// chunk.data is a Uint8Array: exactly the bytes read, nothing decoded
+	},
+	{ output: 'bytes', keepStdinOpen: true }
+);
 ```
 
 Text output never breaks a character split across two reads, so joining
@@ -141,16 +155,16 @@ once the program has started and outlives the app however it ends
 (quit, crash, `chain dev` restart). No output, no handle:
 
 ```ts
-await desktop.processRunner.launch("code", [folder, "-g", `${file}:${line}`]);
+await desktop.processRunner.launch('code', [folder, '-g', `${file}:${line}`]);
 ```
 
 A nonexistent command rejects instead of resolving:
 
 ```ts
 try {
-  await desktop.processRunner.run("not-a-real-command", [], () => {});
+	await desktop.processRunner.run('not-a-real-command', [], () => {});
 } catch (e) {
-  // e.code === "NOT_FOUND"
+	// e.code === "NOT_FOUND"
 }
 ```
 
@@ -193,7 +207,7 @@ wiring needed per app.
   exit — extend tests here rather than only through the Tauri layer.
 - `packages/sdk/src/process-runner.ts` — the SDK wrapper. The subtle
   part: it generates the process id itself and registers a
-  module-level, shared listener entry for it *before* invoking the
+  module-level, shared listener entry for it _before_ invoking the
   native `process_runner_run` command — see its comments for why getting
   this ordering backwards would silently lose fast processes' output.
 - `packages/cli/templates/lib.rs` — the Tauri command/event layer
@@ -201,6 +215,3 @@ wiring needed per app.
   `process_runner_launch` deliberately stays out of that state)
   that every scaffolded app gets. This is the file `chain update`
   propagates — see `agent-docs/framework/command/README.md`.
-- `apps/playground/src-tauri/src/lib.rs` — same wiring, kept in sync by
-  hand (playground isn't `chain init`-managed) so the framework's own
-  proof app demonstrates every capability, not just the earlier ones.

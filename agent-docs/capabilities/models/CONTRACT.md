@@ -73,7 +73,8 @@ Paths are never returned. Engines take the id plus relative file names.
 - No catalog, search or update checks — the app owns those.
 - No resume of interrupted downloads (a retry starts over).
 - **No downloaded code, ever** — engines are compiled into the app and
-  signed with it; packs are data only. Archives the app *runs from* are
+  signed with it; packs are data only. Archives the app _runs from_ are
   `desktop.packages`, a separate capability (same store code).
-- No TTS yet. sherpa-onnx's TTS voices need espeak-ng (GPL-3); see
-  `research/LICENSING.md` before adding it.
+- No speaking here. Voices are installed through this capability but run
+  by `desktop.tts`, which needs espeak-ng (GPL-3) and so is opt-in per
+  app; see `research/LICENSING.md`.

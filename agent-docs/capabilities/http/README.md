@@ -42,28 +42,28 @@ rules since course pages don't send permissive
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
 try {
-  const response = await desktop.http.get("https://school.edu/course/123");
-  const doc = new DOMParser().parseFromString(response.body, "text/html");
-  // ... extract headings/paragraphs/links from `doc`
+	const response = await desktop.http.get('https://school.edu/course/123');
+	const doc = new DOMParser().parseFromString(response.body, 'text/html');
+	// ... extract headings/paragraphs/links from `doc`
 } catch (e) {
-  // e.code === "HTTP_ERROR" for a 404/500/...; e.response is the response
+	// e.code === "HTTP_ERROR" for a 404/500/...; e.response is the response
 }
 ```
 
 Any method, headers, params and body, the way axios takes them:
 
 ```ts
-const { data } = await desktop.http.get<Course[]>("https://api.school.edu/courses", {
-  params: { term: "2026-fall", tags: ["bio", "chem"] }, // ?term=2026-fall&tags[]=bio&tags[]=chem
-  headers: { Authorization: `Bearer ${token}` }
+const { data } = await desktop.http.get<Course[]>('https://api.school.edu/courses', {
+	params: { term: '2026-fall', tags: ['bio', 'chem'] }, // ?term=2026-fall&tags[]=bio&tags[]=chem
+	headers: { Authorization: `Bearer ${token}` }
 });
 
-await desktop.http.post("https://api.school.edu/notes", { title: "Lecture 3" }); // JSON body
-await desktop.http.put(url, new URLSearchParams({ a: "1" })); // form body
-await desktop.http.request({ url, method: "PATCH", data: bytes, timeout: 5000 }); // raw bytes
+await desktop.http.post('https://api.school.edu/notes', { title: 'Lecture 3' }); // JSON body
+await desktop.http.put(url, new URLSearchParams({ a: '1' })); // form body
+await desktop.http.request({ url, method: 'PATCH', data: bytes, timeout: 5000 }); // raw bytes
 ```
 
 `data` is the parsed JSON when the server answers JSON, else the text;
@@ -79,9 +79,9 @@ A malformed URL or unreachable host rejects instead of resolving:
 
 ```ts
 try {
-  await desktop.http.get("not a url");
+	await desktop.http.get('not a url');
 } catch (e) {
-  // e.code === "INVALID_ARGUMENT"
+	// e.code === "INVALID_ARGUMENT"
 }
 ```
 
@@ -89,10 +89,10 @@ Images and other binary files (request 24):
 
 ```ts
 const image = await desktop.http.get<Uint8Array>(url, {
-  responseType: "bytes",
-  maxBytes: 10 * 1024 * 1024 // rejects TOO_LARGE past this
+	responseType: 'bytes',
+	maxBytes: 10 * 1024 * 1024 // rejects TOO_LARGE past this
 });
-const reference = await desktop.files.write(image.data, "png");
+const reference = await desktop.files.write(image.data, 'png');
 ```
 
 `responseType: "bytes"` goes through a second command,
@@ -104,7 +104,7 @@ A local dev server with a self-signed certificate (lazify-chain
 request 19):
 
 ```ts
-await desktop.http.get("https://localhost:5001/api", { trustLoopbackCertificates: true });
+await desktop.http.get('https://localhost:5001/api', { trustLoopbackCertificates: true });
 ```
 
 Only loopback hosts skip verification — the flag is ignored for any other
@@ -146,6 +146,3 @@ chain-core`) against a local loopback server — no internet dependency
   stateless, `async fn`) that every scaffolded app gets. This is the
   file `chain update` propagates — see
   `agent-docs/framework/command/README.md`.
-- `apps/playground/src-tauri/src/lib.rs` — same wiring, kept in sync by
-  hand (playground isn't `chain init`-managed) so the framework's own
-  proof app demonstrates every capability, not just the earlier ones.

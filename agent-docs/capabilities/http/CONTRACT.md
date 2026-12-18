@@ -63,9 +63,12 @@ Redirects are followed transparently (the result is the final response).
 ### Binary responses — `responseType: "bytes"` (mneme request 24)
 
 ```ts
-const image = await desktop.http.get<Uint8Array>(url, { responseType: "bytes", maxBytes: 10 * 1024 * 1024 });
-image.headers["content-type"]; // e.g. "image/png"
-await desktop.files.write(image.data, "png");
+const image = await desktop.http.get<Uint8Array>(url, {
+	responseType: 'bytes',
+	maxBytes: 10 * 1024 * 1024
+});
+image.headers['content-type']; // e.g. "image/png"
+await desktop.files.write(image.data, { extension: 'png' });
 ```
 
 - `data` is the body as a `Uint8Array`, untouched; `body` is `""`.
@@ -85,11 +88,11 @@ Like axios, a response whose status `validateStatus` refuses **rejects**
 
 ```ts
 try {
-  const { data } = await desktop.http.get<Course[]>(url);
+	const { data } = await desktop.http.get<Course[]>(url);
 } catch (e) {
-  if ((e as ChainError).code === "HTTP_ERROR") {
-    const { response } = e as HttpError; // status, headers, body, data of the error response
-  }
+	if ((e as ChainError).code === 'HTTP_ERROR') {
+		const { response } = e as HttpError; // status, headers, body, data of the error response
+	}
 }
 ```
 
@@ -107,7 +110,9 @@ as network failures (request 27).
 ### Local dev servers — `trustLoopbackCertificates` (lazify-chain request 19)
 
 ```ts
-await desktop.http.get("https://localhost:5001/weatherforecast", { trustLoopbackCertificates: true });
+await desktop.http.get('https://localhost:5001/weatherforecast', {
+	trustLoopbackCertificates: true
+});
 ```
 
 A local dev server often serves a self-signed certificate (`dotnet

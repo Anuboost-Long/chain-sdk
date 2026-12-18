@@ -136,9 +136,12 @@ On a fresh clone of this repo, make the `chain` command available once:
 cd packages/cli && npm link
 ```
 
-It always links the scaffolded app's `@chain/sdk` dependency back to
-_this_ clone's `packages/sdk` via a relative `file:` path, so `npm link`
-needs to be redone after moving or re-cloning this repo.
+Run from this linked checkout, `chain init` links the new app's
+`@chain/sdk`, `@chain/cli` and `chain-core` back to _this_ clone by
+relative path, so such an app breaks if this repo moves. Installed from
+npm, `init` uses the published version and a pinned git revision instead,
+and `update` never changes an existing app's dependencies either way —
+see "Publishing" in `agent-docs/framework/command/README.md`.
 
 ## Feature docs
 
@@ -191,7 +194,8 @@ waste this project is designed to avoid.
 
 ## Current status
 
-This repo currently holds only the minimal skeleton for the first
-vertical slice (`desktop.platform.getInfo()`). See
-`docs/CAPABILITY_MATRIX.md` for what exists vs. what's still TODO, and
-`agent-docs/capabilities/platform/AGENTS.md` for the next concrete steps.
+Every capability under `capabilities/` is implemented end to end on
+macOS (Experimental); Windows and Linux are mostly not started, and every
+contract is still Draft. See `docs/CAPABILITY_MATRIX.md` for what exists
+and what's verified per platform, and each capability's
+`agent-docs/capabilities/<name>/AGENTS.md` for its own next steps.

@@ -1,15 +1,15 @@
-import { CapabilityTable } from "@/components/capability";
+import { CapabilityTable } from '@/components/capability';
 
 export const metadata = {
-  title: "Capabilities",
-  description: "Every Chain capability, what it's for, and where it runs today."
+	title: 'Capabilities',
+	description: "Every Chain capability, what it's for, and where it runs today."
 };
 
 # Capabilities
 
 <div className="lead">
-  Everything your app can ask the operating system for, through <code>desktop</code>. Each page leads with a working
-  example, then the exact API, how it behaves, and the errors it can raise.
+	Everything your app can ask the operating system for, through <code>desktop</code>. Each page
+	leads with a working example, then the exact API, how it behaves, and the errors it can raise.
 </div>
 
 <CapabilityTable />
@@ -19,19 +19,41 @@ matches the code. [Core concepts](/concepts/#status-levels) explains what each l
 
 ## Choosing a capability
 
-| You want to                                                           | Use                                                 |
-| --------------------------------------------------------------------- | --------------------------------------------------- |
-| Show which OS or CPU the app is on                                    | [Platform](/capabilities/platform/)                 |
-| Keep structured data: records, settings, history                      | [Storage](/capabilities/storage/)                   |
-| Keep binary data: images, attachments, exports                        | [Files](/capabilities/files/)                       |
-| Download a web page from another site                                 | [Http](/capabilities/http/)                         |
-| Let an AI agent or another local program call into your app           | [Agent server](/capabilities/agent-server/)         |
-| Run a command-line tool and show its output as it arrives             | [Process runner](/capabilities/process-runner/)     |
+| You want to                                                                                    | Use                                             |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Show which OS or CPU the app is on                                                             | [Platform](/capabilities/platform/)             |
+| Keep structured data: records, settings, history                                               | [Storage](/capabilities/storage/)               |
+| Keep binary data: images, attachments, exports                                                 | [Files](/capabilities/files/)                   |
+| Call a web API or download a page from another site                                            | [Http](/capabilities/http/)                     |
+| Let an AI agent or another local program call into your app                                    | [Agent server](/capabilities/agent-server/)     |
+| Run a command-line tool and show its output as it arrives                                      | [Process runner](/capabilities/process-runner/) |
+| Work with real files in folders the user chose                                                 | [Folders](/capabilities/folders/)               |
+| Run an interactive program in a real terminal                                                  | [Terminal](/capabilities/terminal/)             |
+| Paste what the user copied, text or a screenshot, without a browser prompt                     | [Clipboard](/capabilities/clipboard/)           |
+| Remember a password or token without writing it to a file                                      | [Credentials](/capabilities/credentials/)       |
+| Double-clicking your app's files in Finder to open them in your app                            | [Documents](/capabilities/documents/)           |
+| Run queries against a Microsoft SQL Server and cancel them on the server                       | [SQL Server](/capabilities/sql-server/)         |
+| Draw your own top bar, control how the window looks and first appears, or open a second window | [Window](/capabilities/window/)                 |
+| ⌘Z, ⌘S or ⌘A to act on your app's own content                                                  | [Shortcuts](/capabilities/shortcuts/)           |
+| Let the user sign in to a website and import the page they're looking at                       | [Browser](/capabilities/browser/)               |
+| Show another website inside your own window, like a browser tab or a preview pane              | [Browser view](/capabilities/browser-view/)     |
+| The user to send a file to AirDrop, Mail, Messages or another app                              | [Share](/capabilities/share/)                   |
+| Export or share a document as a PDF with real, selectable text                                 | [PDF](/capabilities/pdf/)                       |
+| Your app to check for, download and install its own new versions                               | [Updates](/capabilities/updates/)               |
+| Download a language server or similar archive and run it with the user's own java or node      | [Packages](/capabilities/packages/)             |
+| Convert, export or inspect video and audio with ffmpeg                                         | [Media tools](/capabilities/media-tools/)       |
+| Record a voice note with the standard web APIs                                                 | [Microphone](/capabilities/microphone/)         |
+| Record a call, a lecture or anything the computer plays                                        | [Audio recorder](/capabilities/audio-recorder/) |
+| Read the text in a screenshot, scan or photo                                                   | [Vision](/capabilities/vision/)                 |
+| Turn a recording or a video's sound into text without sending it anywhere                      | [Speech](/capabilities/speech/)                 |
+| Offer speech, voice or embedding models as downloads the user can add and remove               | [Models](/capabilities/models/)                 |
+| Read text aloud, or make an audio file of a page with per-sentence timing                      | [Text to speech](/capabilities/tts/)            |
+| Search or compare text by meaning without sending it to a server                               | [Embeddings](/capabilities/embeddings/)         |
 
 ## Every capability follows the same rules
 
 - **Import from `@chain/sdk` only.** No capability needs you to touch Tauri or native code.
-- **Failures reject with a `ChainError`.** One of seven codes, on every OS. See [Errors](/concepts/#errors).
+- **Failures reject with a `ChainError`.** One of a fixed set of codes, on every OS. See [Errors](/concepts/#errors).
 - **Outside a Chain app, calls reject with `UNSUPPORTED`.** Your UI can still load in a plain browser during
   development.
 - **Nothing is on by default.** Capabilities with side effects, like starting a server, only run when your code calls

@@ -1,11 +1,13 @@
 export const metadata = {
-  title: "chain build",
-  description: "Produce a release build and installer of a Chain app for the current OS."
+	title: 'chain build',
+	description: 'Produce a release build and installer of a Chain app for the current OS.'
 };
 
 # chain build
 
-<div className="lead">Build an optimized release of your app, packaged for the operating system you're on.</div>
+<div className="lead">
+	Build an optimized release of your app, packaged for the operating system you're on.
+</div>
 
 ```bash
 chain build
@@ -61,6 +63,43 @@ Other targets get their own folder (`macos-x64`, `macos-universal`, `windows-x64
 - **`--target macos-all` builds every Mac architecture:** universal, then Apple silicon and Intel, filling
   `macos-universal/`, `macos-arm64/` and `macos-x64/`. The universal build compiles both architectures, so the other
   two reuse its compiled dependencies and its frontend build, recompiling only your app's own code.
+
+## Only the capabilities you use
+
+Seven capabilities carry large native libraries: `speech`, `tts`, `embeddings`, `audioRecorder`, `vision`, `share`
+and `sqlServer`. `chain build` compiles each one in only when a source file under `src/` (`.ts`, `.tsx`, `.js`, `.jsx`, `.vue`, `.svelte` and
+their module variants) calls it as `desktop.<name>`, and
+prints the ones it leaves out. Every other capability is always included.
+
+To choose yourself, list them in `package.json`. The list replaces detection, so it can add a call detection can't
+see (in another package, or under a computed name) and leave out a false match:
+
+```json title="package.json"
+"chain": { "capabilities": ["speech", "share"] }
+```
+
+- **`chain dev` compiles all of them,** so a call that works in development but wasn't detected fails only in the
+  release build, with `UNSUPPORTED` naming the capability. List it in `chain.capabilities`.
+- **`tts` also needs `"chain": { "gpl": true }`.** Its voices link a GPL-3.0 library, so your releases take on
+  GPL-3.0 obligations.
+
+## Signing updates
+
+With `"chain.updates"` in `package.json`, `chain build` also signs the build and writes its update files. Update
+files are written for macOS builds only today:
+
+```bash
+chain updates key ~/keys/my-app-updates.key     # once; prints the "chain.updates" block to add
+CHAIN_UPDATE_KEY=~/keys/my-app-updates.key chain build --notes CHANGELOG.md
+```
+
+- **`chain updates key <file>`** makes the key pair. Keep the private key outside the app's folder and out of any
+  repository: if you lose it, installed copies can't update.
+- **`CHAIN_UPDATE_KEY`** is the private key's path, and `CHAIN_UPDATE_KEY_PASSWORD` its password if it has one.
+  Without the key the build stops before compiling.
+- **`--notes <file>`** puts release notes in the feed.
+- **`CHAIN_SIGNING_IDENTITY`** signs the app with a code-signing identity from your keychain instead of ad-hoc.
+  On macOS that's what lets the app keep its permissions across updates.
 
 ## Troubleshooting
 

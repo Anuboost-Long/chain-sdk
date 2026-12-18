@@ -109,8 +109,7 @@ if (!playable) showProxyOffer(reason);
 - `capabilities/folders/contract.ts` — the exact types.
 - `crates/core/src/folders.rs` — grants, `resolve()`, every operation,
   `watch()`, the picker, and the unit tests.
-- `packages/cli/templates/folders.rs` (copy in
-  `apps/playground/src-tauri/src/`) — Tauri commands, the
+- `packages/cli/templates/folders.rs` — Tauri commands, the
   `CHAIN_READ_ONLY_FOLDERS` read, drop handling, and per-page cleanup of
   watches and drop subscriptions.
 - `packages/cli/templates/lib.rs` — registers the commands, chains
