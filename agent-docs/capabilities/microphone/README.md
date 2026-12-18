@@ -29,10 +29,10 @@ const recorder = new MediaRecorder(stream);
 const chunks: Blob[] = [];
 recorder.ondataavailable = (e) => chunks.push(e.data);
 recorder.onstop = async () => {
-  const blob = new Blob(chunks, { type: recorder.mimeType });
-  const reference = await desktop.files.write(new Uint8Array(await blob.arrayBuffer()), {
-    extension: recorder.mimeType.startsWith("audio/mp4") ? "m4a" : "webm"
-  });
+	const blob = new Blob(chunks, { type: recorder.mimeType });
+	const reference = await desktop.files.write(new Uint8Array(await blob.arrayBuffer()), {
+		extension: recorder.mimeType.startsWith('audio/mp4') ? 'm4a' : 'webm'
+	});
 };
 recorder.start();
 ```
@@ -46,5 +46,4 @@ built app's.
 
 - `packages/cli/src/permissions.ts` — reads `chain.permissions`, writes/removes the two plists.
 - `packages/cli/src/dev.ts`, `build.ts` — call it before spawning Tauri; build passes the entitlements.
-- `apps/playground/src-tauri/Info.plist`, `Entitlements.plist` — the playground's hand-written equivalent.
 - `research/MACOS.md` — wry's grant, TCC attribution, the verification run.

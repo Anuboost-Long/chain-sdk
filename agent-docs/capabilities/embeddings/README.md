@@ -38,30 +38,33 @@ archive (`chain_no_sherpa`) `embed` rejects `UNSUPPORTED`.
 ```ts
 // The app's catalog: two installs per model, as Hugging Face hosts them.
 const e5 = {
-  modelId: "multilingual-e5-small",
-  config: {
-    model: "model.onnx",
-    tokenizer: "tokenizer.json",
-    tokenizerModelId: "multilingual-e5-small-tokenizer",
-    pooling: "mean",
-    queryPrefix: "query: ",
-    passagePrefix: "passage: "
-  }
+	modelId: 'multilingual-e5-small',
+	config: {
+		model: 'model.onnx',
+		tokenizer: 'tokenizer.json',
+		tokenizerModelId: 'multilingual-e5-small-tokenizer',
+		pooling: 'mean',
+		queryPrefix: 'query: ',
+		passagePrefix: 'passage: '
+	}
 } as const;
 
 // Fit passages to the model before embedding them.
-const { tokens, maxTokens } = await desktop.embeddings.countTokens(paragraphs, { ...e5, as: "passage" });
+const { tokens, maxTokens } = await desktop.embeddings.countTokens(paragraphs, {
+	...e5,
+	as: 'passage'
+});
 
 const indexing = new AbortController();
 const { vectors } = await desktop.embeddings.embed(passages, {
-  ...e5,
-  as: "passage",
-  batchSize: 32,
-  signal: indexing.signal // indexing.abort() when the user switches model
+	...e5,
+	as: 'passage',
+	batchSize: 32,
+	signal: indexing.signal // indexing.abort() when the user switches model
 });
 // Store new Uint8Array(vectors[i].buffer) with the passage.
 
-const [query] = (await desktop.embeddings.embed([typed], { ...e5, as: "query" })).vectors;
+const [query] = (await desktop.embeddings.embed([typed], { ...e5, as: 'query' })).vectors;
 // Normalized, so cosine similarity is a dot product.
 
 await desktop.embeddings.unload(); // when indexing is done
@@ -77,8 +80,7 @@ await desktop.embeddings.unload(); // when indexing is done
 - `crates/core/src/embeddings/ort.rs` — the ONNX Runtime C API binding;
   the function-table indices are the thing to recheck if ORT is ever
   replaced by something other than sherpa-onnx's archive.
-- `packages/cli/templates/lib.rs` (and `apps/playground/src-tauri/src/lib.rs`)
-  — `embeddings_*` commands and their error prefixes.
+- `packages/cli/templates/lib.rs` — `embeddings_*` commands and their error prefixes.
 - `packages/sdk/src/embeddings.ts` — the SDK wrapper and byte parser.
 - `research/reference.py` — regenerates the reference vectors the Rust
   test compares against.

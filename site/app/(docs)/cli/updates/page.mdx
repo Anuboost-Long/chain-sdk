@@ -1,0 +1,52 @@
+export const metadata = {
+	title: 'chain updates',
+	description: "Make the key pair that signs a Chain app's updates."
+};
+
+# chain updates
+
+<div className="lead">
+	Make the key pair that signs your app's updates. You run it once per app; every later build signs
+	with the same key.
+</div>
+
+```bash
+chain updates key <file>   # the private key's path, outside the app's folder
+```
+
+Run it inside your app.
+
+## Example
+
+```text
+$ chain updates key ~/keys/notes-app-updates.key
+
+Private key: /Users/you/keys/notes-app-updates.key  — keep it safe and out of any repo; losing it means installed copies can't update.
+Add to package.json:
+
+  "chain": {
+    "updates": {
+      "feed": "https://…/latest.json",
+      "publicKey": "dW50cnVzdGVkIGNvbW1lbnQ6…"
+    }
+  }
+
+Then build with CHAIN_UPDATE_KEY=/Users/you/keys/notes-app-updates.key chain build
+```
+
+Paste the block into `package.json`, replace `feed` with the URL where you'll host the update feed, and build. See
+[Signing updates](/cli/build/#signing-updates) for the build side and [Updates](/capabilities/updates/) for what the
+app does with them.
+
+## Behavior
+
+- **The private key never goes in the app's folder.** A path inside it is refused, so the key can't be committed by
+  accident.
+- **An existing key is never replaced.** If the file exists, the command stops. Installed copies of your app only
+  accept updates signed with the key they were built with, so a new key would strand them.
+- **It asks for a password** to protect the key. If you set one, pass it to builds as `CHAIN_UPDATE_KEY_PASSWORD`.
+- **The public key goes in `package.json`** and is compiled into the app. It's safe to commit.
+
+## Troubleshooting
+
+**`Tauri CLI not found in node_modules/.bin`.** Run the command inside a Chain app, after `npm install`.

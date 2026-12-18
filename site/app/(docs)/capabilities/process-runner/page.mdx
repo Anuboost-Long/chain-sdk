@@ -1,15 +1,15 @@
-import { ContractSource, PlatformSupport } from "@/components/capability";
+import { ContractSource, PlatformSupport } from '@/components/capability';
 
 export const metadata = {
-  title: "Process runner",
-  description: "desktop.processRunner: run a program and stream its stdout and stderr as it prints."
+	title: 'Process runner',
+	description: 'desktop.processRunner: run a program and stream its stdout and stderr as it prints.'
 };
 
 # Process runner
 
 <div className="lead">
-  Run a command-line program and receive its output while it's still running, not all at once when it exits. You can
-  send it input, wait for its exit code, or stop it early.
+	Run a command-line program and receive its output while it's still running, not all at once when
+	it exits. You can send it input, wait for its exit code, or stop it early.
 </div>
 
 <PlatformSupport name="process-runner" />
@@ -19,41 +19,43 @@ export const metadata = {
 A "run" button that streams a command's output into the UI line by line, with a stop button:
 
 ```tsx title="src/components/CommandOutput.tsx"
-import { desktop, type ProcessHandle } from "@chain/sdk";
-import { useRef, useState } from "react";
+import { desktop, type ProcessHandle } from '@chain/sdk';
+import { useRef, useState } from 'react';
 
 export function CommandOutput() {
-  const [lines, setLines] = useState<string[]>([]);
-  const [exitCode, setExitCode] = useState<number | null>();
-  const handle = useRef<ProcessHandle>(undefined);
+	const [lines, setLines] = useState<string[]>([]);
+	const [exitCode, setExitCode] = useState<number | null>();
+	const handle = useRef<ProcessHandle>(undefined);
 
-  async function run() {
-    setLines([]);
-    setExitCode(undefined);
-    let pending = "";
+	async function run() {
+		setLines([]);
+		setExitCode(undefined);
+		let pending = '';
 
-    const args = ["log", "--oneline", "-n", "50"];
-    handle.current = await desktop.processRunner.run("git", args, (chunk) => {
-      // Chunks can split or join lines, so buffer and split on newlines.
-      pending += chunk.data;
-      const complete = pending.split("\n");
-      pending = complete.pop() ?? "";
-      setLines((previous) => [...previous, ...complete]);
-    });
+		const args = ['log', '--oneline', '-n', '50'];
+		handle.current = await desktop.processRunner.run('git', args, (chunk) => {
+			// Chunks can split or join lines, so buffer and split on newlines.
+			pending += chunk.data;
+			const complete = pending.split('\n');
+			pending = complete.pop() ?? '';
+			setLines((previous) => [...previous, ...complete]);
+		});
 
-    const exit = await handle.current.exited;
-    if (pending) setLines((previous) => [...previous, pending]);
-    setExitCode(exit.killed ? null : exit.code);
-  }
+		const exit = await handle.current.exited;
+		if (pending) setLines((previous) => [...previous, pending]);
+		setExitCode(exit.killed ? null : exit.code);
+	}
 
-  return (
-    <section>
-      <button onClick={run}>Run</button>
-      <button onClick={() => handle.current?.kill()}>Stop</button>
-      <pre>{lines.join("\n")}</pre>
-      {exitCode !== undefined && <p>{exitCode === null ? "Stopped" : `Exited with code ${exitCode}`}</p>}
-    </section>
-  );
+	return (
+		<section>
+			<button onClick={run}>Run</button>
+			<button onClick={() => handle.current?.kill()}>Stop</button>
+			<pre>{lines.join('\n')}</pre>
+			{exitCode !== undefined && (
+				<p>{exitCode === null ? 'Stopped' : `Exited with code ${exitCode}`}</p>
+			)}
+		</section>
+	);
 }
 ```
 
@@ -63,9 +65,14 @@ For input too large to pass as arguments, such as a whole document for an AI CLI
 once, then closed so the program sees the end of its input:
 
 ```ts
-const handle = await desktop.processRunner.run("claude", ["-p", "Summarize this course"], onOutput, {
-  stdin: courseText
-});
+const handle = await desktop.processRunner.run(
+	'claude',
+	['-p', 'Summarize this course'],
+	onOutput,
+	{
+		stdin: courseText
+	}
+);
 ```
 
 ### Running in a project folder
@@ -74,9 +81,9 @@ Pass `cwd` to run in a folder the user granted with [Folders](/capabilities/fold
 variables:
 
 ```ts
-const handle = await desktop.processRunner.run("npm", ["run", "dev"], onOutput, {
-  cwd: project.path,
-  env: { PORT: "5174" }
+const handle = await desktop.processRunner.run('npm', ['run', 'dev'], onOutput, {
+	cwd: project.path,
+	env: { PORT: '5174' }
 });
 ```
 
@@ -85,9 +92,15 @@ const handle = await desktop.processRunner.run("npm", ["run", "dev"], onOutput, 
 With `keepStdinOpen`, you can write to the program while it runs, for example to answer `Overwrite? (y/N)`:
 
 ```ts
-const handle = await desktop.processRunner.run("npx", ["create-vite", "app"], (chunk) => {
-  if (chunk.data.includes("(y/N)")) void handle.write("y\n");
-}, { cwd: project.path, keepStdinOpen: true });
+let handle: ProcessHandle | undefined;
+handle = await desktop.processRunner.run(
+	'npx',
+	['create-vite', 'app'],
+	(chunk) => {
+		if (chunk.data.includes('(y/N)')) void handle?.write('y\n');
+	},
+	{ cwd: project.path, keepStdinOpen: true }
+);
 ```
 
 Call `handle.closeStdin()` when there's nothing more to send.
@@ -99,8 +112,12 @@ as `{ fileReference }` and Chain substitutes that file's real path natively, as 
 sees the path:
 
 ```ts
-const image = await desktop.files.write(pngBytes, { extension: "png" });
-const handle = await desktop.processRunner.run("codex", ["exec", "-i", { fileReference: image }, prompt], onOutput);
+const image = await desktop.files.write(pngBytes, { extension: 'png' });
+const handle = await desktop.processRunner.run(
+	'codex',
+	['exec', '-i', { fileReference: image }, prompt],
+	onOutput
+);
 
 await handle.exited;
 await desktop.files.delete(image); // your app owns the file's lifetime
@@ -125,6 +142,8 @@ Starts `command` with `args` and resolves with a handle **as soon as the process
   and the process gets no input at all.
 - `options.cwd` is the folder to run in. It must exist inside a [Folders](/capabilities/folders/) grant.
 - `options.env` adds environment variables over the app's own. A `PATH` here replaces the login-shell `PATH`.
+- `options.output: "bytes"` gives `onOutput` each chunk's `data` as a `Uint8Array`, undecoded. Use it for a protocol
+  that counts bytes, like a language server, or for output that isn't UTF-8.
 
 ### `handle.exited`
 
@@ -137,12 +156,28 @@ Resolves once the process ends, however it ends, with `{ code, killed }`. It nev
 
 Stops the process **and everything it started**, such as the server behind `npm run dev`. It asks politely first
 (SIGTERM), forces it after 2 seconds (SIGKILL), and resolves once all of it has exited. If anything is still running
-after 5 seconds it rejects with `TIMEOUT`. It's safe to call after the process has already exited.
+after 5 seconds it rejects with `TIMEOUT`. It's safe to call after the process has already exited. On Windows the
+whole tree is stopped at once, with no grace period.
 
 ### `handle.write(text)` and `handle.closeStdin()`
 
 With `keepStdinOpen`, `write()` sends text to the process's input while it runs, and `closeStdin()` ends the input.
 `write()` rejects with `UNAVAILABLE` if input isn't open, was closed, or the process has exited.
+
+### `launch(command, args)`
+
+Starts a program that isn't your app's to stop, such as the user's editor for "Open in editor", then forgets it.
+
+```ts
+await desktop.processRunner.launch('code', [projectPath, '-g', `${file}:${line}`]);
+```
+
+- It finds and starts the program as `run()` does: looked up on `PATH`, `args` passed exactly, no shell. Its
+  `args` are plain strings only, with no `{ fileReference }`.
+- It resolves once the program has started. Nothing comes back: no output, no exit code, no handle.
+- The program keeps running however your app ends: a normal quit, a crash, or a `chain dev` restart.
+
+A program started with `run()` is stopped when your app quits normally, which is why an editor needs `launch()`.
 
 ## Behavior
 
@@ -150,30 +185,36 @@ With `keepStdinOpen`, `write()` sends text to the process's input while it runs,
   yourself if you need lines, as in the example.
 - **stdout and stderr are each in order, but not relative to each other.** A stderr chunk can arrive before a stdout
   chunk the program printed slightly earlier.
-- **Output is text.** Both streams are decoded as UTF-8; invalid bytes become `�`. Binary output isn't supported.
+- **Output is text by default.** Both streams are decoded as UTF-8; invalid bytes become `�`. Pass
+  `output: "bytes"` for the raw bytes.
 - **A non-zero exit isn't an error.** `exited` resolves with the real code, and your app decides what it means.
-- **Processes stop when your app quits.** Anything still running is stopped along with what it started.
+- **Processes stop when your app quits normally.** Anything still running is stopped along with what it started.
+  An app that is killed instead, as `chain dev` does when it restarts the app, gets no chance to stop them, so they
+  keep running.
 - **Large input is safe.** `stdin` is written while output is being read, so multi-megabyte input can't deadlock. If
   the program exits without reading it all, that's not an error either.
 
 ## Errors
 
-`run()` rejects only when the process couldn't start:
+`run()` and `launch()` reject only when the process couldn't start:
 
-| Code                | When                                                         |
-| ------------------- | ------------------------------------------------------------ |
-| `INVALID_ARGUMENT`  | `command` is empty, or `cwd` isn't a folder.                 |
-| `NOT_GRANTED`       | `cwd` is outside every folder the user granted.              |
+| Code                | When                                                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `INVALID_ARGUMENT`  | `command` is empty, or `cwd` isn't a folder.                                                                        |
+| `NOT_GRANTED`       | `cwd` is outside every folder the user granted.                                                                     |
 | `NOT_FOUND`         | No program by that name was found on `PATH`, `cwd` doesn't exist, or a `fileReference` doesn't match a stored file. |
-| `PERMISSION_DENIED` | The file exists but the OS won't run it.                     |
-| `NATIVE_FAILURE`    | Any other failure to start. `message` has the details.       |
-| `UNSUPPORTED`       | Called outside a Chain app.                                  |
+| `PERMISSION_DENIED` | The file exists but the OS won't run it.                                                                            |
+| `NATIVE_FAILURE`    | Any other failure to start. `message` has the details.                                                              |
+| `UNSUPPORTED`       | Called outside a Chain app.                                                                                         |
+
+Two more come from a handle: `kill()` rejects with `TIMEOUT` if part of the process tree is still running after 5
+seconds, and `write()` rejects with `UNAVAILABLE` when input isn't open.
 
 ```ts
 try {
-  await desktop.processRunner.run("not-a-real-command", [], () => {});
+	await desktop.processRunner.run('not-a-real-command', [], () => {});
 } catch (e) {
-  // e.code === "NOT_FOUND"
+	// e.code === "NOT_FOUND"
 }
 ```
 
@@ -184,3 +225,4 @@ try {
 - **No terminal.** Input is a pipe, not a TTY, so full-screen programs won't work here. Use
   [Terminal](/capabilities/terminal/) for those.
 - **Programs that deliberately detach** (daemonize, or start a new session) aren't stopped by `kill()`.
+- **Nothing between `run()` and `launch()`.** A launched program has no output, handle, `cwd`, `env` or input.

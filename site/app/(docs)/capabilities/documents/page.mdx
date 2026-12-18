@@ -1,0 +1,118 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Documents',
+	description: 'desktop.documents: declare document types the OS opens in your app.'
+};
+
+# Documents
+
+<div className="lead">
+	Declare your app's document types, and the operating system opens them in your app when the user
+	double-clicks one. Your app is told which document was opened and can read and write it straight
+	away.
+</div>
+
+<PlatformSupport name="documents" />
+
+## Example
+
+Document types are declared in your app's `package.json`, under `chain.documentTypes`:
+
+```json title="package.json"
+{
+	"chain": {
+		"documentTypes": [
+			{
+				"extension": "sketchbook",
+				"name": "Sketchbook project",
+				"icon": "asset/document.icns",
+				"package": true
+			}
+		]
+	}
+}
+```
+
+- `extension` is the file extension: lowercase letters and digits, no dot.
+- `name` is what Finder calls the type.
+- `icon` is a `.icns` file, relative to the app folder.
+- `package` means each document is a folder that the OS shows as one file.
+
+`chain build` registers the types with the OS as part of the built app. See [Behavior](#behavior) for when the
+registration takes effect.
+
+### Opening a document
+
+Opening a project when the user double-clicks it. The document here is a package, so its contents are read with
+[Folders](/capabilities/folders/).
+
+```tsx title="src/App.tsx"
+import { desktop, type OpenedDocument } from '@chain/sdk';
+import { useEffect, useState } from 'react';
+
+export function App() {
+	const [project, setProject] = useState<Project>();
+
+	useEffect(() => {
+		async function openProject(document: OpenedDocument) {
+			const manifest = await desktop.folders.readText(`${document.path}/project.json`);
+			setProject({ path: document.path, ...JSON.parse(manifest) });
+		}
+
+		return desktop.documents.onOpen(openProject);
+	}, []);
+
+	return project ? <ProjectEditor project={project} /> : <Welcome />;
+}
+```
+
+## API
+
+<ContractSource name="documents" />
+
+### `onOpen(handler)`
+
+Calls `handler` with an `OpenedDocument` each time the OS opens a document in your app: a double-click in Finder,
+Open With, or a drop on the Dock icon. It returns a function that unsubscribes the handler.
+
+- If your app was launched by opening a document, that document arrived before any handler existed. It is delivered
+  to the first handler that subscribes, right away, once.
+- On macOS, opening another document while the app is running calls the same handler again.
+
+### `OpenedDocument`
+
+The opened document is a [Folders](/capabilities/folders/) grant with `source: "opened"`. It gives your app read and
+write access to the document and everything inside it, exactly like a folder the user picked.
+
+- `path` is absolute and canonical. Pass it, or any path under it, to `desktop.folders` methods.
+- `kind` is `"folder"` for a package and `"file"` for a single file.
+- `access` is always `"readWrite"`.
+
+## Behavior
+
+- **Only declared types are accepted.** A path is granted this way only when its extension is one you declared.
+  Nothing else the OS passes in is ever granted.
+- **Registration needs a built app.** `chain build` registers your app as the editor of each type and bundles its
+  icon. The OS learns the types when it first sees the built app: when it's copied to Applications, or launched.
+- **`chain dev` registers nothing.** It doesn't run an app bundle, so double-clicking a document won't open your
+  development build. Test document opening with a built app.
+- **Older items can keep looking like folders.** A package created before the app was registered may show as a plain
+  folder until the app is in Applications and has been launched once, the item has been modified, and Finder has
+  restarted.
+- **A reload can miss a document.** If the page reloads while subscribed, a document opened in between may not be
+  delivered.
+- **Windows and Linux aren't done.** `onOpen` works there for a path passed as a launch argument, but the file
+  association and icon aren't generated yet, and those systems can't present a folder as one file.
+
+## Errors
+
+`onOpen` returns immediately and has no error codes of its own. Outside a Chain app it never calls the handler. Reading and writing the opened document goes through
+`desktop.folders`, so the [Folders errors](/capabilities/folders/#errors) apply there.
+
+## Not included
+
+- **No file association or icon on Windows and Linux** yet.
+- **No reading or writing here.** Use [Folders](/capabilities/folders/) with the opened document's `path`.
+- **No access outside the declared types.** To let the user choose any other file or folder, use
+  [`desktop.folders.pick()`](/capabilities/folders/).

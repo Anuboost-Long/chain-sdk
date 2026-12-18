@@ -5,20 +5,24 @@
 The SDK is the only thing an application is allowed to import — never
 Tauri, Rust, or native APIs directly (root `AGENTS.md` rule 1).
 `packages/sdk/src/index.ts` exports a single `desktop` object that
-aggregates every capability (currently just `platform`). Each capability
+aggregates every capability. Each capability
 module (e.g. `src/platform.ts`) implements the structural contract
 defined in `capabilities/<name>/contract.ts` — importing those types
 across the package boundary keeps the contract as the single source of
 truth instead of duplicating type definitions inside the SDK.
 
-Right now every capability implementation is a stub that throws a
-normalized `ChainError` (`UNSUPPORTED`) — there is no Rust/Tauri bridge
-wired up yet. See the platform-capability doc for what's next.
+Each module calls its Tauri commands through `native.ts`. Outside a
+Chain app it rejects with a `ChainError` `UNSUPPORTED`; a native failure
+arrives as a `"CODE: message"` string, which the module turns into a
+`ChainError` with that code (`NATIVE_FAILURE` when there's no known
+prefix). The capabilities with native weight of their own (`speech`,
+`vision`, `sqlServer`, ...) are compiled only into apps that call them,
+and report `UNSUPPORTED` when left out.
 
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
 const info = await desktop.platform.getInfo();
 ```
@@ -43,8 +47,8 @@ once `@chain/cli` itself is installed from npm):
   the inspector section of `agent-docs/framework/command/README.md`).
 - `packages/sdk/src/errors.ts` — the shared `ChainErrorCode` union and
   `ChainError` shape every capability must throw.
-- `packages/sdk/src/platform.ts` — the platform capability's SDK-side
-  implementation (currently a stub — see `platform-capability` doc).
+- `packages/sdk/src/<name>.ts` — one module per capability;
+  `platform.ts` is the smallest, the pattern to copy.
 - `packages/sdk/scripts/sync-contracts.mjs` — copies each
   `capabilities/<name>/contract.ts` into `packages/sdk/src/contracts/`
   (gitignored, generated) so a published `@chain/sdk` tarball is

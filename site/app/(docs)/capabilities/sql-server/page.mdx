@@ -1,0 +1,355 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'SQL Server',
+	description:
+		'desktop.sqlServer: connect to SQL Server, run queries, and receive the results as ordered events.'
+};
+
+# SQL Server
+
+<div className="lead">
+	Connect to a Microsoft SQL Server, open sessions, and run SQL on them. Results come back as an
+	ordered stream of events: result sets, rows in batches, messages, affected counts and errors, with
+	cancel that stops the query on the server.
+</div>
+
+<PlatformSupport name="sql-server" />
+
+SQL Server support is compiled into your app only when your code calls `desktop.sqlServer`, or `package.json`
+lists it in `"chain.capabilities"`. An app that never uses it doesn't carry it. See
+[chain build](/cli/build/#only-the-capabilities-you-use).
+
+## Example
+
+Connect with a SQL login, open a session, and collect a query's results.
+
+```ts title="src/lib/database.ts"
+import {
+	desktop,
+	type SqlServerColumn,
+	type SqlServerConnectionSettings,
+	type SqlServerError,
+	type SqlValue
+} from '@chain/sdk';
+
+interface ResultSet {
+	columns: SqlServerColumn[];
+	rows: SqlValue[][];
+	truncated: boolean;
+}
+
+export interface QueryResult {
+	resultSets: ResultSet[];
+	messages: string[];
+	errors: SqlServerError[];
+	truncated: boolean;
+}
+
+export async function connect(host: string, user: string, password: string) {
+	const settings: SqlServerConnectionSettings = {
+		host,
+		authentication: { mode: 'sql', user, password }
+	};
+	const { connectionId, info } = await desktop.sqlServer.connections.open(settings);
+	const { sessionId } = await desktop.sqlServer.sessions.open(connectionId);
+	return { connectionId, sessionId, login: info.login };
+}
+
+export function runQuery(sessionId: string, executionId: string, sql: string) {
+	const result: QueryResult = { resultSets: [], messages: [], errors: [], truncated: false };
+
+	return new Promise<QueryResult>((resolve, reject) => {
+		desktop.sqlServer.queries
+			.start(
+				sessionId,
+				executionId,
+				sql,
+				(event) => {
+					switch (event.kind) {
+						case 'resultSetStarted':
+							result.resultSets.push({ columns: event.columns, rows: [], truncated: false });
+							break;
+						case 'rowBatch':
+							result.resultSets.at(-1)?.rows.push(...event.rows);
+							break;
+						case 'resultSetEnded':
+							result.resultSets.at(-1)!.truncated = event.truncated;
+							break;
+						case 'message':
+							result.messages.push(event.text);
+							break;
+						case 'error':
+							result.errors.push(event.error);
+							break;
+						case 'completed':
+							resolve({ ...result, truncated: event.truncated });
+							break;
+						case 'cancelled':
+							reject(new Error('The query was cancelled.'));
+							break;
+						case 'failed':
+							reject(event.error);
+							break;
+					}
+				},
+				{ maxRows: 5000 }
+			)
+			.catch(reject);
+	});
+}
+```
+
+Running a query, with a Cancel button that stops it on the server:
+
+```ts
+const { connectionId, sessionId } = await connect('db.example.com', 'app_reader', password);
+
+const executionId = crypto.randomUUID();
+cancelButton.onclick = () => desktop.sqlServer.queries.cancel(executionId);
+
+const { resultSets, errors } = await runQuery(
+	sessionId,
+	executionId,
+	'SELECT TOP 100 * FROM dbo.Orders'
+);
+
+await desktop.sqlServer.connections.close(connectionId);
+```
+
+## API
+
+<ContractSource name="sql-server" />
+
+There are four ids, and they are never interchangeable:
+
+- A **connection** (`connectionId`, issued by Chain) is one validated set of connection settings.
+- A **session** (`sessionId`, issued by Chain) is one server session. It holds temp tables, `SET` options, the
+  current database and open transactions.
+- An **execution** (`executionId`, chosen by you) is one request on a session. It must be unique per session.
+- Your own saved profiles are yours. Chain never sees or stores them.
+
+### Connection settings
+
+`host` is required. `port` defaults to 1433 and is ignored when `instance` names a named instance. `database` is the
+initial database, defaulting to the login's default. `connectTimeoutMs` covers connecting and logging in, and
+defaults to 15000.
+
+`tls.encrypt` defaults to `true`, and the server's certificate is checked against the operating system's certificate
+store. Set `tls.trustUnverifiedCertificate: true` to accept an unverified certificate on one connection, for
+development. Set `tls.encrypt: false` only for a server with no TLS at all.
+
+`authentication` chooses how the user proves who they are:
+
+| Mode             | Proves identity with                                                                                    | Secret you pass |
+| ---------------- | ------------------------------------------------------------------------------------------------------- | --------------- |
+| `sql`            | A SQL Server login.                                                                                     | `password`      |
+| `integrated`     | The identity the OS already holds: the signed-in user on Windows, a Kerberos ticket on macOS and Linux. | None            |
+| `domainPassword` | A domain account. `user` may be `DOMAIN\name`.                                                          | `password`      |
+| `accessToken`    | A Microsoft Entra access token your app obtained.                                                       | `token`         |
+
+Only `sql` works today. The other three modes are defined so your code can be written against them, but they aren't
+implemented yet: ask `authentication.support()` which modes are available before offering one.
+
+`servicePrincipalName` (modes `integrated` and `domainPassword`) overrides the service name Kerberos signs in to. By
+default it is derived from the host and port, as `MSSQLSvc/host:port`. Set it when you connect by an alias or an IP
+address, which would otherwise derive the wrong name.
+
+### `authentication.support()`
+
+Resolves with one entry per mode: `{ available: true }`, or `{ available: false, why }` where `why` is a plain
+sentence you can show the user.
+
+- Call it at any time, including before any connection exists, for example when a connection dialog opens. It makes
+  no network request and no login attempt.
+- It answers for this computer and this build, not for the user. Whether a ticket exists or a password is right is
+  only known by trying, and arrives as an error `reason`.
+- Use it instead of checking the operating system. Choosing an unavailable mode rejects with `UNSUPPORTED` and
+  reason `AUTH_MODE_UNAVAILABLE`.
+
+### `connections.test(settings)`
+
+Opens and closes one connection, to check settings before saving them. It resolves with `{ ok: true, info }`, or
+`{ ok: false, error }` for any server-side failure: a bad login, an unreachable host, an untrusted certificate, a
+timeout. It rejects only for an invalid argument.
+
+`info.login` is who the server says the connection is, such as `CORP\alice` or `sa`, so you can show "Connected
+as …". `info` also has `serverVersion`, `database` and `encrypted`.
+
+### `connections.open(settings)` and `connections.close(connectionId)`
+
+`open` validates the settings against the server once and resolves with `{ connectionId, info }`. Chain keeps the
+settings, secrets included, in memory so that later `sessions.open` calls can log in.
+
+`close` closes the connection and every session still open on it.
+
+An `accessToken` expires after about an hour. A `sessions.open` after that fails with `LOGIN_FAILED`: open a new
+connection with a fresh token.
+
+### `sessions.open(connectionId)` and `sessions.close(sessionId)`
+
+`open` starts one server session and resolves with `{ sessionId, database }`, where `database` is the session's
+current database. Each call opens one session, and sessions run concurrently with each other.
+
+`close` cancels a running request first, then rolls back anything uncommitted, as the server does when a connection
+drops.
+
+### `sessions.changeDatabase(sessionId, database)`
+
+Switches the session to another database and resolves with the resulting `{ database }`. It rejects with
+`UNAVAILABLE` while a request is running on the session.
+
+### `queries.start(sessionId, executionId, sql, onEvent, options?)`
+
+Sends `sql` to the server as one batch. It resolves once the server has accepted the request; the results arrive
+through `onEvent` and end with exactly one terminal event.
+
+- You generate `executionId`, for example with `crypto.randomUUID()`. Reusing one on the same session rejects with
+  `INVALID_ARGUMENT`.
+- Requests on one session run one at a time. Starting a second while one is running rejects with `UNAVAILABLE`. To
+  run queries in parallel, open more sessions.
+- The batch is sent as written. Chain does not split it on `GO`.
+- SQL that fails to run is reported as an `error` event, not as a rejection.
+- `options.maxRows` caps the rows read per result set, and `options.timeoutMs` cancels the request on the server
+  when it passes. Neither has a default.
+
+### `queries.cancel(executionId)`
+
+Stops the request on the server, not just in your app. It resolves once the request has been signalled, and the
+execution's terminal event is `cancelled`.
+
+- Cancelling does not end the session and rolls nothing back. An open transaction stays open and temp tables stay.
+  Your app decides whether to roll back.
+- `cancelled.sessionUsable` is `false` if the server didn't acknowledge within 5 seconds. The session is then closed,
+  and later calls on it reject with `UNAVAILABLE` and reason `SESSION_LOST`.
+- Cancelling an unknown or finished execution rejects with `NOT_FOUND`.
+
+### Events
+
+Every event carries `executionId`, `sessionId` and a `sequence` that increases strictly from 1. Events arrive in the
+order the server produced them.
+
+| `kind`             | Meaning                                                                                                                            |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `started`          | The execution began.                                                                                                               |
+| `resultSetStarted` | A result set begins. `columns` describes it.                                                                                       |
+| `rowBatch`         | Rows of the current result set: at most 1000 rows or about 1 MiB per batch.                                                        |
+| `resultSetEnded`   | The result set is over. `rowCount` is its total, and `truncated` says whether `maxRows` cut it short.                              |
+| `message`          | `PRINT` text, an informational message or a warning, with `number`, `state`, `severity` and, when present, `procedure` and `line`. |
+| `affectedRows`     | A statement returned no rows but reported a count.                                                                                 |
+| `databaseChanged`  | The session's database changed, including from SQL such as `USE other_db`.                                                         |
+| `error`            | A statement failed. The batch may continue, so this is not terminal.                                                               |
+| `completed`        | Terminal. The batch ran to its end, even if statements in it failed.                                                               |
+| `cancelled`        | Terminal. You called `queries.cancel`, or `timeoutMs` passed, and the server stopped the request.                                  |
+| `failed`           | Terminal. The connection dropped or the session was lost. The session is gone.                                                     |
+
+- Each execution ends with exactly one of `completed`, `cancelled` or `failed`. Nothing is delivered after it.
+- A message sent between two result sets arrives between them.
+- Columns are identified by `ordinal`. Column names may repeat or be empty, so don't key rows by name.
+
+### Values
+
+Each cell is a `SqlValue`. Values JavaScript can hold exactly arrive as themselves:
+
+- `null` is SQL `NULL`, and is never an empty string or zero.
+- `boolean` is a `bit`.
+- `number` is a `tinyint`, `smallint`, `int`, or a finite `real` or `float`.
+- `string` is `char`, `varchar`, `nchar`, `nvarchar`, `text` or `ntext`, with Unicode intact.
+
+Everything else is `{ type, value }`, where `value` is a string and never a JavaScript number, so no digits are
+lost:
+
+| `type`             | SQL types                   | `value`                                            |
+| ------------------ | --------------------------- | -------------------------------------------------- |
+| `bigint`           | `bigint`                    | `"-9223372036854775808"`                           |
+| `decimal`          | `decimal`, `numeric`        | Exact digits, like `"123.4500"`                    |
+| `money`            | `money`, `smallmoney`       | Exact digits                                       |
+| `date`             | `date`                      | `"2026-11-26"`                                     |
+| `time`             | `time`                      | `"13:45:01.1234567"`                               |
+| `datetime`         | `datetime`, `smalldatetime` | Date and time text                                 |
+| `datetime2`        | `datetime2`                 | `"2026-11-26T13:45:01.1234567"`                    |
+| `datetimeoffset`   | `datetimeoffset`            | `"2026-11-26T13:45:01.1234567+07:00"`, offset kept |
+| `binary`           | Binary types, CLR types     | Lowercase hex                                      |
+| `uniqueidentifier` | `uniqueidentifier`          | Uppercase text                                     |
+| `xml`              | `xml`                       | The XML text                                       |
+| `nonFiniteFloat`   | `real`, `float`             | `"NaN"`, `"Infinity"` or `"-Infinity"`             |
+| `unsupported`      | `sql_variant`               | `"sql_variant"`                                    |
+
+CLR types arrive as `binary`, the hex of their serialized bytes, and the column's `sqlType` names them:
+`hierarchyid`, `geography`, `geometry`, or `udt` for a user's own type. Decoding those bytes is your app's job.
+
+## Behavior
+
+- **One login attempt, never a retry.** `connections.test`, `connections.open` and `sessions.open` each attempt one
+  login. Chain never retries a failed login, never tries another mode, and never reconnects on its own. A wrong
+  password costs one failed attempt against an account's lockout counter, not several.
+- **Each session logs in again.** `sessions.open` uses the settings `connections.open` validated. If the password
+  changed since, that session fails to open.
+- **Secrets stay in memory.** A password or token is held for the life of the connection and never appears in a log,
+  an error, an event or development tooling. Nothing is written to disk. To remember a password between launches,
+  use [Credentials](/capabilities/credentials/).
+- **Backpressure is built in.** Return a promise from `onEvent` and the next row batch isn't delivered until it
+  settles. Chain keeps at most 4 batches in flight and stops reading from the server while that window is full, so
+  a huge result can't grow memory. Cancel still works while the window is full.
+- **The row cap stops the whole request.** The first result set to reach `maxRows` ends with
+  `resultSetEnded` and `truncated: true`, the rest of the request is cancelled on the server, and the terminal
+  event is `completed` with `truncated: true`. Later result sets are never announced, and messages, counts and
+  errors after the capped set are lost. Treat `completed.truncated` as "results may be missing".
+- **Sessions are never silently replaced.** A lost session ends the running execution with `failed` and reason
+  `SESSION_LOST`, and every later call on it rejects with `UNAVAILABLE`. Chain never reconnects behind your back and
+  never replays a write.
+- **A page reload closes everything.** Connections and sessions belong to the window that opened them and live in
+  memory only. When the page reloads or navigates, its sessions are closed, which rolls back uncommitted work, and
+  its connections are dropped. An execution running at that moment ends with no event. Afterwards, reopen
+  connections and sessions yourself: ids from before the reload reject with `NOT_FOUND`.
+- **A driver crash fails one request, not the app.** A release build of an app that uses `desktop.sqlServer`
+  recovers from a crash inside the SQL Server driver and reports it as `failed` or `NATIVE_FAILURE` for that one
+  request. The `chain.panic` setting in `package.json` overrides this:
+
+```json title="package.json"
+{
+	"chain": { "panic": "unwind" }
+}
+```
+
+`"unwind"` is what an app using `desktop.sqlServer` gets by default. `"abort"` ends the app on any such crash.
+
+## Errors
+
+Rejections, `connections.test` failures, and `error` and `failed` events all carry a `SqlServerError`: a `code`, a
+`message` with no secret in it, and often a `reason` that says exactly what went wrong. `SQL_ERROR` and
+`LOGIN_FAILED` (when the server answered) also have `server`, with the server's error `number`, `severity`, `state`
+and, when known, `procedure` and `line`.
+
+| Code                | Reason                          | When                                                                                                                                |
+| ------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `PERMISSION_DENIED` | `LOGIN_FAILED`                  | The server answered and refused these credentials. Ask the user to check the user name and password.                                |
+| `PERMISSION_DENIED` | `NO_TICKET`                     | There is no Kerberos ticket, or it expired. The user signs in again (`kinit`, or lock and unlock on Windows).                       |
+| `PERMISSION_DENIED` | `AUTH_MODE_REFUSED`             | The server won't accept this authentication mode. Offer another mode.                                                               |
+| `UNAVAILABLE`       | `HOST_UNREACHABLE`              | The host couldn't be reached. Check the host, port or instance, and the network.                                                    |
+| `UNAVAILABLE`       | `CERTIFICATE_UNTRUSTED`         | The server's certificate isn't trusted. Install its certificate authority, or for development set `tls.trustUnverifiedCertificate`. |
+| `UNAVAILABLE`       | `TLS_FAILED`                    | Any other TLS failure.                                                                                                              |
+| `UNAVAILABLE`       | `SESSION_LOST`                  | The session's connection was lost, or it didn't acknowledge a cancel. Open a new session.                                           |
+| `UNAVAILABLE`       | `SPN_NOT_FOUND`                 | The domain doesn't know the server's service name. Set `servicePrincipalName`, or have the name registered.                         |
+| `UNAVAILABLE`       | `CLOCK_SKEW`                    | This computer's clock is too far from the domain's. The user corrects the clock.                                                    |
+| `UNAVAILABLE`       | `DOMAIN_CONTROLLER_UNREACHABLE` | No domain controller answered. Check the network or VPN.                                                                            |
+| `UNAVAILABLE`       | None                            | A request is already running on the session (`queries.start`, `sessions.changeDatabase`). Wait for its terminal event.              |
+| `TIMEOUT`           | `CONNECT_TIMEOUT`               | Connecting and logging in took longer than `connectTimeoutMs`.                                                                      |
+| `NATIVE_FAILURE`    | `SQL_ERROR`                     | The server reported a SQL error. `server` has the details to show the user.                                                         |
+| `NATIVE_FAILURE`    | None                            | A failure Chain can't classify. It is never guessed into one of the reasons above.                                                  |
+| `UNSUPPORTED`       | `AUTH_MODE_UNAVAILABLE`         | This platform or build can't use the chosen mode. Check `authentication.support()` first.                                           |
+| `UNSUPPORTED`       | None                            | Called outside a Chain app, or in a build that left SQL Server support out.                                                         |
+| `INVALID_ARGUMENT`  | None                            | Invalid settings, or an `executionId` already used on this session.                                                                 |
+| `NOT_FOUND`         | None                            | `queries.cancel` got an unknown or finished execution, or an id is from before a page reload.                                       |
+
+## Not included
+
+- **No T-SQL parsing.** Chain doesn't split on `GO` or read your SQL in any way.
+- **No parameterized queries.** `sql` is sent as a batch. Also no bulk copy, table-valued parameters,
+  always-encrypted or cluster features.
+- **No connection pooling.** A session is one connection, owned by your app.
+- **No transparent reconnect.**
+- **No credential storage.** Chain doesn't store the password or token: use [Credentials](/capabilities/credentials/).
+- **No obtaining an Entra token.** Your app gets the token and passes it in.
+- **No smart-card or client-certificate login,** no Kerberos delegation, and no browsing a domain for servers.
+- **No other databases.** For a local database, see [Storage](/capabilities/storage/).

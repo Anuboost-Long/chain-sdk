@@ -222,7 +222,7 @@ export interface SqlServerApi {
 			onEvent: SqlServerQueryHandler,
 			options?: SqlServerQueryOptions
 		): Promise<void>;
-		/** Stops the request on the server. Resolves when the server acknowledged; the terminal event is `cancelled`. */
+		/** Stops the request on the server. Resolves once the request was signalled; the terminal event is `cancelled`. */
 		cancel(executionId: string): Promise<void>;
 	};
 }

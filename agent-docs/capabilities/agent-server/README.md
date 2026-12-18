@@ -159,6 +159,3 @@ wiring needed per app.
   `__chain_agent_server_respond`, `AgentServerState`) that every
   scaffolded app gets. This is the file `chain update` propagates — see
   `agent-docs/framework/command/README.md`.
-- `apps/playground/src-tauri/src/lib.rs` — same wiring, kept in sync by
-  hand (playground isn't `chain init`-managed) so the framework's own
-  proof app demonstrates every capability, not just the earlier ones.

@@ -1,0 +1,177 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'PDF',
+	description: "desktop.pdf: render an HTML document into a paginated PDF in your app's files."
+};
+
+# PDF
+
+<div className="lead">
+	Turn an HTML document into a real, paginated PDF, laid out by the same web engine your app runs
+	in. Text stays selectable, your own CSS and fonts apply, and the result lands in your app's files
+	ready to share, save or open.
+</div>
+
+<PlatformSupport name="pdf" />
+
+## Example
+
+An "Export as PDF" action: build a print document from your data, render it, and let the user choose where to save
+it.
+
+```ts title="src/lib/exportReport.ts"
+import { desktop, type RenderPdfOptions } from '@chain/sdk';
+
+type Report = { title: string; author: string; sections: { heading: string; html: string }[] };
+
+function printDocument(report: Report) {
+	return `<!doctype html>
+<html>
+	<head>
+		<title>${report.title}</title>
+		<link rel="stylesheet" href="/print.css" />
+		<style>
+			h2 { break-after: avoid; }
+			section { break-inside: avoid; }
+		</style>
+	</head>
+	<body>
+		<h1>${report.title}</h1>
+		${report.sections.map((s) => `<section><h2>${s.heading}</h2>${s.html}</section>`).join('')}
+	</body>
+</html>`;
+}
+
+export async function exportReport(report: Report) {
+	const options: RenderPdfOptions = {
+		paper: 'a4',
+		margins: { top: 20, bottom: 20 },
+		footer: { right: 'Page {page} of {pages}' },
+		author: report.author
+	};
+	const { reference } = await desktop.pdf.render(printDocument(report), options);
+
+	try {
+		const bytes = await desktop.files.read(reference);
+		return await desktop.files.save(bytes, {
+			suggestedName: `${report.title}.pdf`,
+			extensions: ['pdf']
+		});
+	} finally {
+		await desktop.files.delete(reference);
+	}
+}
+```
+
+Before showing the action, check that rendering works here:
+
+```ts
+const { available } = await desktop.pdf.availability();
+exportButton.hidden = !available;
+```
+
+## API
+
+<ContractSource name="pdf" />
+
+### `render(html, options?)`
+
+Renders `html`, a whole document starting with `<!doctype html>`, off-screen and writes the PDF into your app's files.
+It never appears in, or disturbs, your app's window.
+
+Resolves with `{ reference, pageCount, size }`. `reference` is a [Files](/capabilities/files/) reference: read it,
+show it, open it, hand it to [Share](/capabilities/share/), and delete it when you're done. `size` is in bytes.
+
+Page setup:
+
+- `paper` is `"a4"`, `"letter"`, or `{ width, height }` in millimetres with `width` the shorter side. The default is
+  the system's default paper, which follows the region: A4, or Letter in the US and Canada.
+- `orientation` is `"portrait"` (the default) or `"landscape"`.
+- `margins` is in millimetres: one number for all four sides, or any of `top`, `right`, `bottom`, `left`. The default
+  is 15 on every side. A CSS `@page { margin }` rule in the document wins over it.
+
+Appearance:
+
+- `printBackground` prints background colours and images. The default is `true`. With `false`, only what the document
+  itself marks with `print-color-adjust: exact` prints.
+- `colorScheme` is the `prefers-color-scheme` the document renders with, whatever your app's theme. The default is
+  `"light"`; the other value is `"dark"`.
+- `header` and `footer` take `left`, `center` and `right` text, drawn in every page's top or bottom margin. `{page}`
+  becomes the page number and `{pages}` the page count.
+
+Metadata:
+
+- `title` defaults to the document's `<title>`, if it has one.
+- `author` has no default.
+- `creator` is the app that made the PDF. It defaults to your app's name.
+
+Loading:
+
+- `baseUrl` is what relative URLs in the document resolve against. The default is the calling page's URL, so your
+  app's own CSS, fonts and images load as they do in the app.
+- `runScripts` runs the document's own scripts. The default is `false`.
+- `timeout` is how long to wait, in milliseconds, for the document and its images, stylesheets and fonts. The default
+  is 15000.
+
+### `availability()`
+
+Resolves with whether `render()` works here, and which options and CSS features apply. It never rejects.
+
+- `available` is whether `render()` works at all. When it's `false`, every other flag is `false` too.
+- `defaultPaper` is what `paper` defaults to here, in millimetres.
+- `pageSetup` covers `paper`, `orientation` and `margins`.
+- `cssPageBreaks` covers `@page` margins and `break-before`, `break-after` and `break-inside`.
+- `cssPageSize` is CSS `@page { size }`. Where it's `false`, only `paper` sets the size.
+- `cssPageMarginBoxes` is `@page` margin boxes with `counter(page)` and `counter(pages)`. Where it's `false`, use
+  `header` and `footer` for page numbers.
+- `header`, `footer`, `printBackground`, `colorScheme`, `runScripts` say whether that option works. `metadata` covers
+  `title`, `author` and `creator`.
+- `selectableText` means text is real text with its fonts embedded. `links` means web links stay clickable.
+- `complexScriptSearch` is described under [Complex scripts](#complex-scripts).
+
+An option that doesn't work on a platform is accepted and has no effect, so the same `render()` call is safe
+everywhere `available` is `true`.
+
+## Behavior
+
+- **Resources are waited for.** After the document loads, its `<img>` elements (lazy ones included), stylesheets and
+  web fonts are waited for. If they haven't all finished within `timeout`, `render` rejects with `TIMEOUT`. If any
+  failed, it rejects with `NOT_FOUND`, and the message names them. CSS background images aren't checked.
+- **A half-rendered PDF is never written,** and nothing is left on disk after any error.
+- **Stored files load.** URLs from `desktop.files.url()` work in the document, alongside your app's bundled assets.
+- **Lengths print true to size.** 1 CSS px prints as 1/96 inch, as CSS defines it, so `mm`, `cm` and `in` lengths
+  come out at their real size.
+- **Page breaks follow CSS.** `break-before: page`, `break-after: page`, `break-inside: avoid` and
+  `break-after: avoid` apply. Use `break-inside: avoid` on cards and rows, and `break-after: avoid` on headings.
+- **Header and footer text is fixed in style:** small grey system type, centred in the margin. Margins too small for
+  9 pt text, or a CSS `@page` margin that moves the content into them, make the text overlap the content.
+- **Text stays text.** It's selectable, fonts are embedded, and web links stay clickable.
+- **One render at a time per app.** Further calls wait their turn.
+- **On macOS, `@page { size }` and `@page` margin boxes are ignored.** Use `paper` for the size and `header` and
+  `footer` for page numbers. `availability()` reports both as `false`.
+
+### Complex scripts
+
+On macOS, text in scripts whose letters join, stack or reorder, such as Khmer, Arabic, Devanagari and Thai, looks
+right and can be selected, but copying or searching it gives wrong characters. Latin, Cyrillic, Greek, Chinese,
+Japanese and Korean copy and search correctly. `availability().complexScriptSearch` is `false` where this applies.
+
+## Errors
+
+| Code               | When                                                                                                                                                                                                    |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INVALID_ARGUMENT` | An unknown option or value, a paper size that isn't positive, margins that are negative or leave no room, a `timeout` that isn't above 0 and at most 600000, or a `baseUrl` that isn't an absolute URL. |
+| `TIMEOUT`          | Images, stylesheets or fonts were still loading after `timeout`. Raise it, or check for a resource that never finishes.                                                                                 |
+| `NOT_FOUND`        | An image, stylesheet or font failed to load. `message` lists them; fix or remove those URLs.                                                                                                            |
+| `UNSUPPORTED`      | Called outside a Chain app, or on a platform without an implementation (Windows and Linux today). Check `availability()` first.                                                                         |
+| `NATIVE_FAILURE`   | The engine couldn't print, or the file couldn't be written.                                                                                                                                             |
+
+## Not included
+
+- **No print dialog,** and no printing to a printer.
+- **No reading, editing or merging** existing PDFs.
+- **No rendering a live page of your app.** Only an HTML string.
+- **No styling of header and footer text** (font, size, colour), and no different first-page header. Put those in
+  the document itself.
+- **No bytes returned directly.** `desktop.files.read(reference)` gives them.

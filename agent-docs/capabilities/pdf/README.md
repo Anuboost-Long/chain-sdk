@@ -26,13 +26,13 @@ paper from `NSPrintInfo`.
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
 const { reference, pageCount } = await desktop.pdf.render(html, {
-  footer: { left: "Made with mneme", right: "Page {page} of {pages}" },
-  title: "Cell biology summary",
+	footer: { left: 'Made with mneme', right: 'Page {page} of {pages}' },
+	title: 'Cell biology summary'
 });
-await desktop.share.show([{ reference, name: "Cell biology summary" }], { anchor });
+await desktop.share.show([{ reference, name: 'Cell biology summary' }], { anchor });
 ```
 
 `html` is a whole document. Use `break-inside: avoid` on cards/rows and
@@ -45,7 +45,7 @@ menu item where `available` is false.
 - `crates/core/src/pdf.rs` — options, availability, FFI to Swift
 - `crates/core/swift/ChainPdf.swift` — load, readiness, print, redraw
 - `crates/core/build.rs` — compiles it, links WebKit and CoreText
-- `packages/cli/templates/pdf.rs` (copy: `apps/playground/src-tauri/src/pdf.rs`) — hidden window, adopt into files
+- `packages/cli/templates/pdf.rs` — hidden window, adopt into files
 - `packages/cli/templates/lib.rs` — wiring, `release_abandoned_work` skips `chain-pdf-`
 - `packages/sdk/src/pdf.ts` — API and error codes
 - `research/MACOS.md` — measurements and the complex-script limitation

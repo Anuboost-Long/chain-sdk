@@ -1,0 +1,178 @@
+import { ContractSource, PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Models',
+	description:
+		'desktop.models: download, verify, list and remove the model files your app runs on the device.'
+};
+
+# Models
+
+<div className="lead">
+	Offer speech, voice and embedding models as downloads the user chooses and can remove, instead of
+	shipping them inside your app. You hand over a URL and its hash; Chain downloads the file, checks
+	it, unpacks it, and keeps it under an id you use later.
+</div>
+
+<PlatformSupport name="models" />
+
+## Example
+
+A download button for one model from your app's own catalog, with progress, cancel and remove.
+
+```tsx title="src/components/ModelDownload.tsx"
+import { desktop, type ChainError, type ModelManifest } from '@chain/sdk';
+import { useState } from 'react';
+
+const moonshine: ModelManifest = {
+	id: 'moonshine-tiny-en',
+	url: 'https://example.com/models/moonshine-tiny-en.tar.bz2',
+	sha256: '5f2c0a…',
+	sizeBytes: 208_000_000
+};
+
+export function ModelDownload({ installed }: Readonly<{ installed: boolean }>) {
+	const [isInstalled, setIsInstalled] = useState(installed);
+	const [progress, setProgress] = useState<number>();
+	const [failure, setFailure] = useState<string>();
+
+	async function install() {
+		setFailure(undefined);
+		setProgress(0);
+		try {
+			await desktop.models.install(moonshine, (received, total) => {
+				if (total) setProgress(received / total);
+			});
+			setIsInstalled(true);
+		} catch (e) {
+			const error = e as ChainError;
+			if (error.code !== 'CANCELLED') setFailure(error.message);
+		} finally {
+			setProgress(undefined);
+		}
+	}
+
+	async function remove() {
+		await desktop.models.remove(moonshine.id);
+		setIsInstalled(false);
+	}
+
+	if (progress !== undefined) {
+		return (
+			<>
+				<progress value={progress} />
+				<button onClick={() => desktop.models.cancel(moonshine.id)}>Cancel</button>
+			</>
+		);
+	}
+
+	return (
+		<>
+			{isInstalled ? (
+				<button onClick={remove}>Remove</button>
+			) : (
+				<button onClick={install}>Download</button>
+			)}
+			{failure && <p role="alert">{failure}</p>}
+		</>
+	);
+}
+```
+
+To know what's installed when the screen opens:
+
+```ts
+const installed = await desktop.models.list();
+const hasMoonshine = installed.some((model) => model.id === 'moonshine-tiny-en');
+```
+
+An installed model is then used by id, with the names of the files inside it:
+
+```ts
+await desktop.speech.transcribe(recording, {
+	engine: {
+		modelId: 'moonshine-tiny-en',
+		config: {
+			type: 'moonshine',
+			encoder: 'encoder_model.ort',
+			mergedDecoder: 'decoder_model_merged.ort',
+			tokens: 'tokens.txt'
+		},
+		vad: { modelId: 'silero-vad', model: 'silero_vad.onnx' }
+	}
+});
+```
+
+## API
+
+<ContractSource name="models" />
+
+### `install(manifest, onProgress?)`
+
+Downloads the file at `manifest.url`, checks it against `manifest.sha256`, unpacks it, and resolves with the
+installed model: its `id`, its `sizeBytes` on disk after unpacking, and `installedAt`.
+
+The manifest:
+
+- `id` is yours to choose: 1 to 64 characters of `a–z`, `0–9` and `-`. It's how you refer to the model afterwards.
+- `url` must be `https://`.
+- `sha256` is the hash of the downloaded file, in hex. If the download doesn't match, it's deleted and `install`
+  rejects with `INTEGRITY_FAILED`.
+- `archive` is `"tar.bz2"`, `"tar.gz"`, `"zip"` or `"none"`. Leave it out and it's read from the URL's extension,
+  falling back to `"none"`. With `"none"` the file is kept as is, under the last part of the URL's path.
+- `sizeBytes` is used for progress when the server doesn't say how large the download is.
+
+`onProgress(received, total)` is called about every 100 ms and once at the end. `total` is the size the server
+reports, or else `manifest.sizeBytes`, or else `null`.
+
+### `cancel(id)`
+
+Stops the running install of `id`. Its `install()` promise rejects with `CANCELLED` and the partial files are removed.
+It does nothing when no install of that id is running.
+
+### `list()`
+
+Resolves with every installed model, sorted by id.
+
+### `remove(id)`
+
+Deletes the model. It's safe to call more than once. If an install of the same id is still running, it's cancelled
+first.
+
+## Behavior
+
+- **Your app owns the catalog.** Which models exist, their URLs, hashes, and which file inside each is which all live
+  in your app. Chain installs only the manifest it's handed.
+- **Models are data, never code.** Unpacking accepts only plain files and folders. An archive holding a symlink, a
+  hard link, a device entry, an absolute path or a `..` path is rejected whole with `INVALID_ARGUMENT`. Nothing is
+  made executable and nothing downloaded is ever run.
+- **A failed install keeps nothing.** That includes a hash mismatch and a cancelled download.
+- **Installing an id again replaces it.** The old copy stays usable until the new one is fully unpacked.
+- **File names are relative to the model.** An archive whose content sits in one top folder has that folder lifted
+  out, so you refer to `tokens.txt`, not `some-folder/tokens.txt`.
+- **No paths.** You never get a model's location. The capabilities that run models take the id and the file names.
+- **One install per id at a time.** A second `install` of an id that's still installing rejects with `UNAVAILABLE`.
+  Different ids can install in parallel.
+- **A stalled download fails.** No data for 30 seconds rejects with `UNAVAILABLE`.
+- **Who uses models.** [Speech](/capabilities/speech/) (with its `engine` option), [Text to speech](/capabilities/tts/)
+  and [Embeddings](/capabilities/embeddings/).
+- **Model licences are separate from your app's.** Each model's weights carry their own licence. List only models
+  you're allowed to ship to your users, and check each model's own card.
+
+## Errors
+
+| Code               | When                                                                                                                                 |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `INVALID_ARGUMENT` | A bad `id`, a URL that isn't `https://`, a malformed hash, an archive with an unsafe entry, or a zip that can't be read.             |
+| `INTEGRITY_FAILED` | The download doesn't match `sha256`. Nothing was kept. Check the hash in your catalog.                                               |
+| `UNAVAILABLE`      | The network failed, the server answered with an error, the download stalled, or this id is already installing. Retrying starts over. |
+| `CANCELLED`        | `cancel(id)` or `remove(id)` stopped the install.                                                                                    |
+| `NOT_FOUND`        | Comes from the capability running a model, not from `desktop.models`: the model, or a file it names, isn't installed.                |
+| `NATIVE_FAILURE`   | A disk error, or anything else.                                                                                                      |
+
+## Not included
+
+- **No catalog, search or update checks.** Your app owns those.
+- **No resuming an interrupted download.** A retry starts over.
+- **No downloaded code,** ever. Models are data only.
+- **No file paths.** Models are used by id.

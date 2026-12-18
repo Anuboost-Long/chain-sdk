@@ -1,15 +1,17 @@
-import { ContractSource, PlatformSupport } from "@/components/capability";
+import { ContractSource, PlatformSupport } from '@/components/capability';
 
 export const metadata = {
-  title: "Http",
-  description: "desktop.http: fetch a page from any origin from native code, without CORS getting in the way."
+	title: 'Http',
+	description:
+		'desktop.http: requests to any origin from native code, shaped like axios, without CORS getting in the way.'
 };
 
 # Http
 
 <div className="lead">
-  Fetch a web page from any site. The request is made from native code, outside the webview, so ordinary sites that
-  don't send CORS headers still work.
+	Call any site or API: any method, with headers, query parameters and a body, shaped like axios.
+	The request is made from native code, outside the webview, so servers that don't send CORS headers
+	still work.
 </div>
 
 <PlatformSupport name="http" />
@@ -18,35 +20,37 @@ export const metadata = {
 
 Your app's UI runs in a webview with its own origin. A `fetch()` to another site is a cross-origin request, and most
 ordinary pages don't send the `Access-Control-Allow-Origin` header a browser requires, so the request is blocked.
-`desktop.http.get()` makes the request natively, where browser origin rules don't apply.
+`desktop.http` makes the request natively, where browser origin rules don't apply.
 
 ## Example
 
 Import a page's title and headings from a URL the user pastes:
 
 ```ts title="src/lib/import-page.ts"
-import { desktop, type ChainError, type HttpError } from "@chain/sdk";
+import { desktop, type ChainError, type HttpError } from '@chain/sdk';
 
 export async function importPage(url: string) {
-  let response;
-  try {
-    response = await desktop.http.get(url);
-  } catch (e) {
-    const error = e as ChainError;
-    if (error.code === "INVALID_ARGUMENT") throw new Error("That doesn't look like a web address. Check the URL.");
-    if (error.code === "UNAVAILABLE") throw new Error("Couldn't reach that site. Check your connection.");
-    if (error.code === "HTTP_ERROR") {
-      const { status } = (e as HttpError).response;
-      throw new Error(`The site answered with status ${status}. Check that the page exists.`);
-    }
-    throw e;
-  }
+	let response;
+	try {
+		response = await desktop.http.get(url);
+	} catch (e) {
+		const error = e as ChainError;
+		if (error.code === 'INVALID_ARGUMENT')
+			throw new Error("That doesn't look like a web address. Check the URL.");
+		if (error.code === 'UNAVAILABLE')
+			throw new Error("Couldn't reach that site. Check your connection.");
+		if (error.code === 'HTTP_ERROR') {
+			const { status } = (e as HttpError).response;
+			throw new Error(`The site answered with status ${status}. Check that the page exists.`);
+		}
+		throw e;
+	}
 
-  const doc = new DOMParser().parseFromString(response.body, "text/html");
-  return {
-    title: doc.title,
-    headings: [...doc.querySelectorAll("h1, h2, h3")].map((h) => h.textContent?.trim() ?? "")
-  };
+	const doc = new DOMParser().parseFromString(response.body, 'text/html');
+	return {
+		title: doc.title,
+		headings: [...doc.querySelectorAll('h1, h2, h3')].map((h) => h.textContent?.trim() ?? '')
+	};
 }
 ```
 
@@ -54,15 +58,74 @@ export async function importPage(url: string) {
 
 <ContractSource name="http" />
 
-### `get(url)`
+### `request(config)` and the method shortcuts
 
-Makes a GET request and resolves once any response arrives:
+`request()` takes everything in one object. `get`, `delete`, `head` and `options` take `(url, config?)`; `post`, `put`
+and `patch` take `(url, data?, config?)`.
 
-| Field    | Meaning                                                                     |
-| -------- | --------------------------------------------------------------------------- |
-| `status` | The HTTP status code of the final response.                                 |
-| `ok`     | `true` when `status` is 200–299, the same meaning as `fetch()`'s `Response.ok`. |
-| `body`   | The response body as text.                                                  |
+```ts
+const created = await desktop.http.post<Course>(
+	'https://api.example.com/courses',
+	{ title: 'Linear algebra' },
+	{ headers: { Authorization: `Bearer ${token}` }, params: { notify: true } }
+);
+created.data.id;
+```
+
+| Option                      | Meaning                                                                                                                           |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `method`                    | Any case. Defaults to `GET`.                                                                                                      |
+| `headers`                   | Sent as given.                                                                                                                    |
+| `params`                    | Added to the URL's query. Arrays repeat as `key[]=a&key[]=b`; `null` and `undefined` are skipped; a `Date` becomes an ISO string. |
+| `data`                      | The request body. See below.                                                                                                      |
+| `timeout`                   | Milliseconds. Defaults to 30000.                                                                                                  |
+| `responseType`              | `"text"` (default) or `"bytes"`.                                                                                                  |
+| `maxBytes`                  | With `"bytes"`: a longer body rejects with `TOO_LARGE`.                                                                           |
+| `validateStatus`            | Which statuses resolve. Defaults to 200–299.                                                                                      |
+| `trustLoopbackCertificates` | Accept a local dev server's self-signed certificate. Defaults to `false`.                                                         |
+
+`data` decides the body and, unless `headers` sets `Content-Type`, its type:
+
+| `data`                       | Sent as                                      |
+| ---------------------------- | -------------------------------------------- |
+| A string                     | As-is, `text/plain;charset=utf-8`.           |
+| `URLSearchParams`            | A form, `application/x-www-form-urlencoded`. |
+| `Uint8Array` / `ArrayBuffer` | Raw bytes, `application/octet-stream`.       |
+| Anything else                | JSON, `application/json`.                    |
+
+The call resolves once a response arrives:
+
+| Field        | Meaning                                                                                        |
+| ------------ | ---------------------------------------------------------------------------------------------- |
+| `status`     | The HTTP status code of the final response.                                                    |
+| `statusText` | The server's reason phrase, like `"Not Found"`.                                                |
+| `ok`         | `true` when `status` is 200–299, the same meaning as `fetch()`'s `Response.ok`.                |
+| `headers`    | Response headers, names lowercased, repeated headers joined with `", "`.                       |
+| `body`       | The response body as text.                                                                     |
+| `data`       | `body` parsed as JSON when the response says it's JSON and it parses; otherwise the same text. |
+
+### Binary responses
+
+```ts
+const image = await desktop.http.get<Uint8Array>(url, {
+	responseType: 'bytes',
+	maxBytes: 10 * 1024 * 1024
+});
+await desktop.files.write(image.data, { extension: 'png' });
+```
+
+With `responseType: "bytes"`, `data` is the body as a `Uint8Array` and `body` is `""`. Set `maxBytes`: a longer body
+rejects with `TOO_LARGE` without being read past the limit.
+
+### Local dev servers
+
+```ts
+await desktop.http.get('https://localhost:5001/health', { trustLoopbackCertificates: true });
+```
+
+A loopback host (`localhost`, `*.localhost`, `127.x.x.x`, `::1`, `0.0.0.0`) then has its certificate accepted unverified. Every
+other host is still verified, so the flag is safe to pass on every request of a feature. A redirect from loopback to
+another host rejects with `NATIVE_FAILURE` instead of following.
 
 ## Behavior
 
@@ -71,22 +134,27 @@ Makes a GET request and resolves once any response arrives:
   `validateStatus`: `get(url, { validateStatus: () => true })` resolves every response.
 - **Redirects are followed automatically.** You only see the final response, not the redirect chain.
 - **Every call makes a fresh request.** Nothing is cached.
-- **A fixed timeout applies,** so a stalled connection can't hang your app.
-- **The whole body is loaded into one string.** Fine for web pages, not meant for large downloads.
+- **Requests time out after 30 seconds** unless you set `timeout`, so a stalled connection can't hang your app.
+- **The whole body is held in memory.** Fine for pages, API responses and images, not meant for large downloads.
+- **`validateStatus` runs in your app,** after the response has arrived.
 
 ## Errors
 
-| Code               | When                                                                         |
-| ------------------ | ---------------------------------------------------------------------------- |
-| `HTTP_ERROR`       | The server answered with a status `validateStatus` refuses (by default, outside 200–299). `response` holds the response. |
-| `INVALID_ARGUMENT` | The URL is malformed, or isn't `http` or `https`. Nothing is sent.           |
-| `UNAVAILABLE`      | The server couldn't be reached: DNS failure, connection refused, or timeout. |
-| `NATIVE_FAILURE`   | Anything else, like a TLS handshake failure. `message` has the details.      |
-| `UNSUPPORTED`      | Called outside a Chain app.                                                  |
+| Code               | When                                                                                                                                                                         |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HTTP_ERROR`       | The server answered with a status `validateStatus` refuses (by default, outside 200–299). `response` holds the response.                                                     |
+| `INVALID_ARGUMENT` | The URL is malformed or isn't `http` or `https`, the method is unknown, a header name or value is invalid, or `maxBytes` isn't a whole number of 0 or more. Nothing is sent. |
+| `UNAVAILABLE`      | The server couldn't be reached: DNS failure, connection refused, or timeout.                                                                                                 |
+| `TOO_LARGE`        | `responseType: "bytes"` with a body longer than `maxBytes`.                                                                                                                  |
+| `NATIVE_FAILURE`   | Anything else, like a TLS handshake failure. `message` has the details.                                                                                                      |
+| `UNSUPPORTED`      | Called outside a Chain app.                                                                                                                                                  |
 
 ## Not included
 
-- **GET only.** No POST, PUT, or DELETE.
-- **No custom headers, cookies, or sessions.** Every request is anonymous, so pages behind a login aren't reachable.
-- **No response headers.** Only `status`, `ok`, and `body`.
-- **No streaming, caching, or rate limiting.** Don't flood a site with requests; nothing will stop you.
+- **No cookie jar.** `Set-Cookie` appears in `headers` but is never stored or sent back. For a session, send the
+  header yourself.
+- **No downloads to disk.** `responseType: "bytes"` holds the whole body in memory.
+- **No multipart or `FormData` bodies, no progress, no streaming.** Whole bodies only.
+- **No interceptors, instances, `baseURL` or cancel tokens.** It has axios's request shape, not its client machinery.
+- **No certificate exceptions beyond loopback.** No pinning and no custom certificate authority.
+- **No caching or rate limiting.** Don't flood a site with requests; nothing will stop you.

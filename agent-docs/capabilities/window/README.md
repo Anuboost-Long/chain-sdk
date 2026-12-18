@@ -136,7 +136,7 @@ semantics: `CONTRACT.md`; per-platform support: `availability()`.
 - `crates/core/src/window.rs` — options, availability, insets, objc2 calls, FFI to Swift
 - `crates/core/swift/ChainWindow.swift` — drag view, title bar size, button placer
 - `crates/core/build.rs` — compiles the Swift file, links AppKit
-- `packages/cli/templates/window.rs` (copy: `apps/playground/src-tauri/src/window.rs`) — Tauri commands, setup, window events
+- `packages/cli/templates/window.rs` — Tauri commands, setup, window events
 - `packages/cli/templates/build.rs`, `lib.rs` — `CHAIN_PACKAGE_JSON`, wiring, `window::configure` on the generated context
 - `packages/sdk/src/window.ts` — API, drag-region measuring, CSS variables, the first-paint signal
 - `research/MACOS.md` (measurements, what didn't work), `research/WINDOWS.md`

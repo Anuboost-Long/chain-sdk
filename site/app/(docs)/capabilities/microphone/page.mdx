@@ -1,0 +1,108 @@
+import { PlatformSupport } from '@/components/capability';
+
+export const metadata = {
+	title: 'Microphone',
+	description:
+		'Record the microphone with getUserMedia and MediaRecorder, enabled by one setting in package.json.'
+};
+
+# Microphone
+
+<div className="lead">
+	Record from the microphone the way a web page does, with `getUserMedia` and `MediaRecorder`. Chain
+	adds the one part a web page can't do for itself: telling the OS that your app uses the
+	microphone, and why.
+</div>
+
+<PlatformSupport name="microphone" />
+
+## Example
+
+Declare microphone use in your app's own `package.json`:
+
+```json title="package.json"
+{
+	"chain": {
+		"permissions": {
+			"microphone": "Records the lectures and notes you choose to capture."
+		}
+	}
+}
+```
+
+Then record with the web APIs, and keep the result with [Files](/capabilities/files/):
+
+```ts title="src/lib/voiceNote.ts"
+import { desktop } from '@chain/sdk';
+
+export async function startVoiceNote(onSaved: (reference: string, mimeType: string) => void) {
+	let stream: MediaStream;
+	try {
+		stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+	} catch (e) {
+		if ((e as DOMException).name !== 'NotAllowedError') throw e;
+		showMessage('Allow microphone access in System Settings, under Privacy & Security.');
+		return null;
+	}
+
+	const recorder = new MediaRecorder(stream);
+	const chunks: Blob[] = [];
+	recorder.ondataavailable = (event) => chunks.push(event.data);
+	recorder.onstop = async () => {
+		stream.getTracks().forEach((track) => track.stop());
+		const blob = new Blob(chunks, { type: recorder.mimeType });
+		const reference = await desktop.files.write(new Uint8Array(await blob.arrayBuffer()), {
+			extension: recorder.mimeType.startsWith('audio/mp4') ? 'm4a' : 'webm'
+		});
+		onSaved(reference, recorder.mimeType);
+	};
+	recorder.start();
+	return recorder;
+}
+```
+
+Call `recorder.stop()` on the returned recorder to finish the note.
+
+## API
+
+There is no `desktop.microphone`. The API is the web platform's own, `navigator.mediaDevices.getUserMedia()` and
+`MediaRecorder`, plus one setting.
+
+### `chain.permissions.microphone`
+
+A sentence in `package.json` saying why your app records. The OS shows it in its permission prompt.
+
+- It must be a non-empty string.
+- `chain dev` and `chain build` read it on every run, so a change takes effect the next time you run either.
+- An unknown key under `chain.permissions` fails `chain dev` and `chain build`, with an error naming the known keys.
+
+## Behavior
+
+- **The OS prompt is the only one.** `getUserMedia({ audio: true })` asks the OS the first time. On macOS the webview
+  never shows a second prompt of its own.
+- **Without the setting, there's no access.** On macOS `getUserMedia` rejects with `NotAllowedError`.
+- **Store the format the recorder reports.** With no `mimeType` given, `MediaRecorder` on macOS produces
+  `audio/mp4; codecs=mp4a.40.2`: AAC in an MP4 container, 48 kHz mono. `audio/webm;codecs=opus` is also supported
+  there, and `audio/ogg` isn't. On Windows the expected default is `audio/webm;codecs=opus`. Save whatever
+  `recorder.mimeType` says instead of assuming one.
+- **Pause and resume work.** `recorder.pause()` and `recorder.resume()` leave the paused span out of the recording.
+- **`chain dev` prompts as your app too.** The prompt shows your app's name and sentence, and the app gets its own
+  row under Privacy & Security → Microphone. That row is separate from the built app's. To be asked again during
+  development, remove the row in System Settings.
+- **Windows needs nothing at build time.** The webview shows its own permission prompt there.
+
+## Errors
+
+These are the web APIs' own errors. Chain doesn't wrap them in a `ChainError`.
+
+| Error             | When                                                                                                                                                   |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `NotAllowedError` | `getUserMedia` rejects with it when the user refused access, now or earlier in System Settings, or when `chain.permissions.microphone` isn't declared. |
+
+## Not included
+
+- **No native recorder here.** To record what the computer plays, or the microphone outside the webview, use
+  [Audio recorder](/capabilities/audio-recorder/).
+- **No camera.**
+- **No device picking, level metering or format conversion from Chain.** The web's `enumerateDevices()` and a Web
+  Audio `AnalyserNode` cover the first two in the webview.

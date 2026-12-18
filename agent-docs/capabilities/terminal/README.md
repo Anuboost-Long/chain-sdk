@@ -24,17 +24,17 @@ them.
 ## How to use it
 
 ```ts
-import { desktop } from "@chain/sdk";
+import { desktop } from '@chain/sdk';
 
 const session = await desktop.terminal.start({
-  command: "claude",
-  args: [],
-  cwd: project.path, // inside a desktop.folders grant
-  env: { LAZIFY_LINT: "1" },
-  cols: 220,
-  rows: 50,
-  label: "Claude Code",
-  metadata: { project: project.id, agent: "claude" }
+	command: 'claude',
+	args: [],
+	cwd: project.path, // inside a desktop.folders grant
+	env: { LAZIFY_LINT: '1' },
+	cols: 220,
+	rows: 50,
+	label: 'Claude Code',
+	metadata: { project: project.id, agent: 'claude' }
 });
 
 // Show it (e.g. in xterm.js). attach() replays the backlog, then goes live.
@@ -44,7 +44,7 @@ xterm.onResize(({ cols, rows }) => void desktop.terminal.resize(session.id, cols
 
 // After a page reload: find the sessions again and reattach.
 for (const s of await desktop.terminal.list()) {
-  if (!s.exit) await desktop.terminal.attach(s.id, render(s));
+	if (!s.exit) await desktop.terminal.attach(s.id, render(s));
 }
 
 // App-wide observers (attention detection, keep-awake):
@@ -70,8 +70,7 @@ Every scaffolded app gets this through `chain update`
 - `crates/core/src/terminal.rs` — sessions, the reader/delivery threads,
   stateful UTF-8, the backlog, and the unit tests.
 - `crates/core/src/process_tree.rs` — the tree kill.
-- `packages/cli/templates/terminal.rs` (copy in
-  `apps/playground/src-tauri/src/`) — Tauri commands and the two events.
+- `packages/cli/templates/terminal.rs` — Tauri commands and the two events.
 - `packages/cli/templates/lib.rs` — registration, and killing every
   session on `RunEvent::Exit`.
 - `packages/sdk/src/terminal.ts` — shared listeners and `attach()`.

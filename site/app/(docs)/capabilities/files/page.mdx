@@ -1,15 +1,17 @@
-import { ContractSource, PlatformSupport } from "@/components/capability";
+import { ContractSource, PlatformSupport } from '@/components/capability';
 
 export const metadata = {
-  title: "Files",
-  description: "desktop.files: store binary files under an opaque reference and show them in the UI."
+	title: 'Files',
+	description:
+		'desktop.files: store binary files under an opaque reference and show them in the UI.'
 };
 
 # Files
 
 <div className="lead">
-  Store images, attachments, and other binary data in your app's own folder. You get back a reference string to save
-  wherever you like, and use it later to read the bytes, show the file, or delete it.
+	Store images, attachments, and other binary data in your app's own folder. You get back a
+	reference string to save wherever you like, and use it later to read the bytes, show the file, or
+	delete it.
 </div>
 
 <PlatformSupport name="files" />
@@ -20,34 +22,34 @@ An image attachment flow: the user picks a file, it's stored, the reference goes
 shown without loading its bytes into JavaScript.
 
 ```tsx title="src/components/AttachImage.tsx"
-import { desktop } from "@chain/sdk";
-import { useState, type ChangeEvent } from "react";
+import { desktop } from '@chain/sdk';
+import { useState, type ChangeEvent } from 'react';
 
 export function AttachImage({ onAttached }: Readonly<{ onAttached: (reference: string) => void }>) {
-  const [preview, setPreview] = useState<string>();
+	const [preview, setPreview] = useState<string>();
 
-  async function handleChange(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    if (!file) return;
+	async function handleChange(event: ChangeEvent<HTMLInputElement>) {
+		const file = event.target.files?.[0];
+		if (!file) return;
 
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const extension = file.name.split(".").pop() ?? "bin";
-    const reference = await desktop.files.write(bytes, { extension });
+		const bytes = new Uint8Array(await file.arrayBuffer());
+		const extension = file.name.split('.').pop() ?? 'bin';
+		const reference = await desktop.files.write(bytes, { extension });
 
-    await desktop.storage.execute("INSERT INTO attachments (file_ref, mime_type) VALUES (?1, ?2)", [
-      reference,
-      file.type
-    ]);
-    setPreview(await desktop.files.url(reference));
-    onAttached(reference);
-  }
+		await desktop.storage.execute('INSERT INTO attachments (file_ref, mime_type) VALUES (?1, ?2)', [
+			reference,
+			file.type
+		]);
+		setPreview(await desktop.files.url(reference));
+		onAttached(reference);
+	}
 
-  return (
-    <>
-      <input type="file" accept="image/*" onChange={handleChange} />
-      {preview && <img src={preview} alt="Attached image" />}
-    </>
-  );
+	return (
+		<>
+			<input type="file" accept="image/*" onChange={handleChange} />
+			{preview && <img src={preview} alt="Attached image" />}
+		</>
+	);
 }
 ```
 
@@ -57,12 +59,12 @@ export function AttachImage({ onAttached }: Readonly<{ onAttached: (reference: s
 window an `<input type="file">` opens. You get each file's name and bytes:
 
 ```ts
-const picked = await desktop.files.pick({ multiple: true, extensions: ["png", "jpg", "pdf"] });
+const picked = await desktop.files.pick({ multiple: true, extensions: ['png', 'jpg', 'pdf'] });
 if (picked.length === 0) return; // cancelled
 
 for (const { name, size, bytes } of picked) {
-  const reference = await desktop.files.write(bytes, { extension: name.split(".").pop() });
-  await saveAttachment({ name, size, reference });
+	const reference = await desktop.files.write(bytes, { extension: name.split('.').pop() });
+	await saveAttachment({ name, size, reference });
 }
 ```
 
@@ -73,8 +75,8 @@ the user picks and tells you the file name they settled on:
 
 ```ts
 const saved = await desktop.files.save(new TextEncoder().encode(backupJson), {
-  suggestedName: `backup-${today}.json`,
-  extensions: ["json"]
+	suggestedName: `backup-${today}.json`,
+	extensions: ['json']
 });
 if (saved) showMessage(`Backup saved as ${saved.name}.`);
 ```
@@ -83,7 +85,7 @@ Later, removing the attachment:
 
 ```ts
 await desktop.files.delete(reference);
-await desktop.storage.execute("DELETE FROM attachments WHERE file_ref = ?1", [reference]);
+await desktop.storage.execute('DELETE FROM attachments WHERE file_ref = ?1', [reference]);
 ```
 
 ## API
@@ -131,6 +133,50 @@ Shows the OS save panel and writes `bytes` where the user chooses. Resolves with
 - `extensions` limits the file type. If the user's name has none of them, the first is added.
 - Replacing an existing file is confirmed by the panel itself.
 
+### `saveStream(options?)`
+
+`save()` for a file too large to hold in memory. It shows the same save panel, with the same options, and resolves
+with a stream (or `null` if the user cancels) that you hand the file to in pieces:
+
+```ts
+const stream = await desktop.files.saveStream({ suggestedName: 'export.csv', extensions: ['csv'] });
+if (!stream) return; // cancelled
+
+try {
+	for await (const chunk of exportRows()) await stream.write(chunk);
+	const { name } = await stream.finish();
+	showMessage(`Exported as ${name}.`);
+} catch (e) {
+	await stream.abandon();
+	throw e;
+}
+```
+
+- **Nothing appears at the chosen name until `finish()`.** Chunks go to a hidden temporary file beside it; `finish()`
+  moves it into place, and only then is an existing file replaced.
+- **Await each `write` before the next.** It resolves when the chunk is on disk, which keeps memory to one chunk.
+  Overlapping writes reject with `INVALID_ARGUMENT`.
+- **`bytesWritten`** is the running total, for showing progress.
+- **`abandon()`** deletes the temporary file and leaves any existing file untouched. Call it after a failed `write`
+  or `finish`, or when the user cancels. It's safe to call more than once, and does nothing after `finish()`.
+- **After a failed `write`, the stream accepts only `abandon()`.** If `finish()` can't put the file in place, it
+  rejects with `NATIVE_FAILURE`, removes the temporary file and keeps the existing file.
+- **An open stream doesn't block other panels.** `pick()`, `save()` and `saveStream()` still work, and several
+  streams can be open at once.
+- **Closing or reloading the window abandons its open streams,** so no partial file is left behind. If the whole
+  app is killed, the hidden temporary file can remain.
+
+### `open(reference)` and `reveal(reference)`
+
+`open` opens a stored file in the OS default app for its type, as double-clicking it would. `reveal` shows it selected
+in Finder or File Explorer. Neither gives you the path, and both resolve once the OS accepts the request.
+
+- The OS chooses the app by the extension the file was written with. A file written without one opens in whatever
+  the OS uses for untyped data.
+- **Neither is supported on Linux.** Both reject with `UNSUPPORTED` there.
+- **`open` refuses types that run code** (apps, scripts, installers) with `UNSUPPORTED`. `reveal` still works for
+  them, leaving the choice to the user.
+
 ## Behavior
 
 - **Chain never hands you a real file path, and never accepts one.** Only references it generated. This keeps your app
@@ -141,18 +187,19 @@ Shows the OS save panel and writes `bytes` where the user chooses. Resolves with
 
 ## Errors
 
-| Code             | When                                                                                    |
-| ---------------- | --------------------------------------------------------------------------------------- |
-| `NOT_FOUND`      | `read` or `url` got a reference that isn't one Chain issued, or whose file was deleted. |
-| `INVALID_ARGUMENT` | A `pick` or `save` extension isn't letters and digits.                                |
-| `UNAVAILABLE`    | `pick` or `save` was called while a picker or save panel is already open.               |
-| `NATIVE_FAILURE` | Any other I/O failure, such as a full disk or a folder `save` can't write to. `message` has the OS's text. |
-| `UNSUPPORTED`    | Called outside a Chain app.                                                             |
+| Code               | When                                                                                                                                                               |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `NOT_FOUND`        | `read`, `url`, `open` or `reveal` got a reference that isn't one Chain issued, or whose file was deleted.                                                          |
+| `INVALID_ARGUMENT` | A `pick`, `save` or `saveStream` extension isn't letters and digits; or a stream got overlapping writes, or a `write` or `finish` after `finish()` or `abandon()`. |
+| `UNAVAILABLE`      | `pick`, `save` or `saveStream` was called while a picker or save panel is already open; or no app on this computer opens the type `open` was given.                |
+| `NATIVE_FAILURE`   | Any other I/O failure, such as a full disk or a folder `save` can't write to. `message` has the OS's text.                                                         |
+| `UNSUPPORTED`      | Called outside a Chain app, `open` was given a type that runs code, or `open` or `reveal` was called on Linux.                                                     |
 
 ## Not included
 
 - **No real paths,** in or out. This is deliberate and won't change.
 - **No listing** of stored files. Your app tracks its own references.
-- **No streaming.** Files are read and written whole.
+- **No streaming for stored files.** `write` and `read` take and return whole files; only `saveStream` writes in
+  pieces.
 - **No metadata** like type or dates. Only `pick` reports a size. Store what you need yourself.
-- **No folder picking, and no "show in Finder" after saving.**
+- **No folder picking here** (see [Folders](/capabilities/folders/)), **and no "open with…" choice of app.**
